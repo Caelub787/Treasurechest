@@ -1,0 +1,99 @@
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (
+  key text PRIMARY KEY,
+  value text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+  id serial PRIMARY KEY,
+  email text NOT NULL UNIQUE,
+  name text NOT NULL,
+  bio text NOT NULL DEFAULT '',
+  color text NOT NULL,
+  password_hash text NOT NULL,
+  password_sealed text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_seen timestamptz
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash text PRIMARY KEY,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS banned_emails (
+  email text PRIMARY KEY,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS channels (
+  id serial PRIMARY KEY,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  youtube_channel_id text NOT NULL UNIQUE,
+  title text NOT NULL,
+  uploads_playlist text NOT NULL,
+  token_sealed text NOT NULL,
+  last_sync timestamptz,
+  last_error text
+);
+CREATE TABLE IF NOT EXISTS videos (
+  id serial PRIMARY KEY,
+  youtube_id text NOT NULL UNIQUE,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id int REFERENCES channels(id) ON DELETE SET NULL,
+  source text NOT NULL,
+  title text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  duration int,
+  thumb text NOT NULL,
+  posted_at timestamptz NOT NULL DEFAULT now(),
+  hidden boolean NOT NULL DEFAULT false,
+  removed boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS videos_posted ON videos (posted_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS comments (
+  id serial PRIMARY KEY,
+  video_id int NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS comments_video ON comments (video_id);
+CREATE TABLE IF NOT EXISTS likes (
+  video_id int REFERENCES videos(id) ON DELETE CASCADE,
+  user_id int REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (video_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS saves (
+  video_id int REFERENCES videos(id) ON DELETE CASCADE,
+  user_id int REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (video_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS views (
+  video_id int REFERENCES videos(id) ON DELETE CASCADE,
+  user_id int REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (video_id, user_id)
+);
+`;
+
+// Real Postgres when there's a DATABASE_URL. Otherwise an embedded one, so the
+// site runs on a laptop with nothing to install.
+export async function openDb(url, localPath) {
+  let query;
+  let exec;
+  if (url) {
+    const { default: pg } = await import('pg');
+    const pool = new pg.Pool({ connectionString: url, max: 5 });
+    // Hosted databases close idle connections. Without a listener that would crash the site.
+    pool.on('error', (err) => console.error('Database connection dropped:', err.message));
+    query = (sql, params) => pool.query(sql, params);
+    exec = query;
+  } else {
+    const { PGlite } = await import('@electric-sql/pglite');
+    const lite = new PGlite(localPath);
+    query = (sql, params) => lite.query(sql, params);
+    exec = (sql) => lite.exec(sql);
+  }
+  await exec(SCHEMA);
+  return {
+    all: async (sql, params) => (await query(sql, params)).rows,
+    one: async (sql, params) => (await query(sql, params)).rows[0] ?? null,
+  };
+}

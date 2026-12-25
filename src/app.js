@@ -1,0 +1,584 @@
+import path from 'node:path';
+import express from 'express';
+import { hashPassword, checkPassword, sha256, randomToken, sameText } from './secrets.js';
+import { Friendly, parseVideoId } from './youtube.js';
+
+const PUBLIC = path.join(import.meta.dirname, '..', 'public');
+const COLORS = ['#c8432f', '#c77700', '#4d7c2b', '#0d7a72', '#2b64a8', '#7a4a9e', '#a63d6b', '#6b4a35'];
+const SESSION_DAYS = 90;
+const PAGE = 24;
+
+const CSP = [
+  "default-src 'self'",
+  "img-src 'self' data: https://*.ytimg.com",
+  'frame-src https://www.youtube-nocookie.com',
+  "style-src 'self' 'unsafe-inline'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const cleanEmail = (value) => String(value ?? '').trim().toLowerCase();
+
+function text(value, label, max, { required = true } = {}) {
+  const out = String(value ?? '').trim();
+  if (required && !out) throw new Friendly(`${label} can't be empty.`);
+  if (out.length > max) throw new Friendly(`${label} is too long. Keep it under ${max} characters.`);
+  return out;
+}
+
+function newPassword(value) {
+  if (typeof value !== 'string' || value.length < 8) {
+    throw new Friendly('Passwords need at least 8 characters.');
+  }
+  if (value.length > 200) throw new Friendly('That password is too long.');
+  return value;
+}
+
+function emailOk(value) {
+  const email = cleanEmail(value);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) {
+    throw new Friendly('That email doesn\'t look right.');
+  }
+  return email;
+}
+
+// Counts wrong guesses in memory so passwords can't be guessed over and over.
+function makeLimiter(max, windowMs) {
+  const hits = new Map();
+  const current = (key) => {
+    const entry = hits.get(key);
+    if (entry && entry.until > Date.now()) return entry;
+    hits.delete(key);
+    return null;
+  };
+  return {
+    check(key) {
+      if ((current(key)?.count ?? 0) >= max) {
+        throw new Friendly('Too many wrong tries. Wait 15 minutes and try again.', 429);
+      }
+    },
+    miss(key) {
+      if (hits.size > 5000) for (const k of [...hits.keys()]) current(k);
+      const entry = current(key) ?? { count: 0, until: Date.now() + windowMs };
+      entry.count += 1;
+      hits.set(key, entry);
+    },
+    clear: (key) => hits.delete(key),
+  };
+}
+
+// Sets up the admin account and family password from the environment. Changing one of
+// those values later resets it, which is the way back in if it's ever forgotten.
+export async function prepare({ db, vault, adminEmail, adminPassword, familyPassword }) {
+  const setting = async (key) => (await db.one('SELECT value FROM settings WHERE key = $1', [key]))?.value;
+  const save = (key, value) => db.one(
+    'INSERT INTO settings VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value', [key, value]);
+
+  const familyMark = vault.fingerprint(familyPassword);
+  if (await setting('family_env') !== familyMark) {
+    await save('family_password', vault.seal(familyPassword));
+    await save('family_env', familyMark);
+  }
+
+  const adminMark = vault.fingerprint(`${adminEmail}\n${adminPassword}`);
+  if (await setting('admin_env') !== adminMark) {
+    await db.one(
+      `INSERT INTO users (email, name, color, password_hash, password_sealed) VALUES ($1, 'Admin', $2, $3, $4)
+       ON CONFLICT (email) DO UPDATE SET password_hash = excluded.password_hash, password_sealed = excluded.password_sealed`,
+      [adminEmail, COLORS[3], await hashPassword(adminPassword), vault.seal(adminPassword)],
+    );
+    await db.one('DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = $1)', [adminEmail]);
+    await save('admin_env', adminMark);
+  }
+  await db.one('DELETE FROM banned_emails WHERE email = $1', [adminEmail]);
+  await db.one('DELETE FROM sessions WHERE expires_at < now()');
+}
+
+export function makeApp({ db, vault, youtube, adminEmail, secure }) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', secure ? 1 : false);
+
+  app.get('/healthz', (req, res) => res.send('ok'));
+
+  app.use((req, res, next) => {
+    res.set({
+      'Content-Security-Policy': CSP,
+      // YouTube refuses to play embeds unless it can see which site they're on.
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex, nofollow',
+    });
+    if (secure) res.set('Strict-Transport-Security', 'max-age=31536000');
+    next();
+  });
+  app.use(express.static(PUBLIC, { index: false, maxAge: 0 }));
+
+  const isAdmin = (user) => user.email === adminEmail;
+  const cookies = (req) => Object.fromEntries((req.headers.cookie ?? '').split(/; */).map((c) => {
+    const at = c.indexOf('=');
+    return [c.slice(0, at), c.slice(at + 1)];
+  }));
+  const cookieOptions = { httpOnly: true, sameSite: 'lax', secure, path: '/' };
+
+  app.use(['/api', '/auth'], async (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    // Only pages from this site can change things.
+    if (req.method !== 'GET') {
+      const origin = req.headers.origin;
+      if (origin && URL.parse(origin)?.host !== req.headers.host) throw new Friendly('Not allowed.', 403);
+      if (!req.is('application/json')) throw new Friendly('Not allowed.', 415);
+    }
+    const token = cookies(req).tc_session;
+    if (token) {
+      req.user = await db.one(
+        `UPDATE users u SET last_seen = now() FROM sessions s
+         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.id = s.user_id
+           AND NOT EXISTS (SELECT 1 FROM banned_emails b WHERE b.email = u.email)
+         RETURNING u.*`,
+        [sha256(token)],
+      );
+      req.tokenHash = sha256(token);
+    }
+    next();
+  });
+  app.use('/api', express.json({ limit: '50kb' }), (req, res, next) => {
+    req.body ??= {};
+    next();
+  });
+
+  // Signing in and joining
+
+  const byEmail = makeLimiter(10, 15 * 60e3);
+  const byIp = makeLimiter(40, 15 * 60e3);
+
+  const familyPassword = async () =>
+    vault.open((await db.one("SELECT value FROM settings WHERE key = 'family_password'")).value);
+  const familyOk = async (guess) => {
+    const real = await familyPassword();
+    if (!real) throw new Error('Family password can\'t be read. Was SECRET_KEY changed?');
+    return sameText(String(guess ?? '').trim(), real);
+  };
+  const isBanned = async (email) => Boolean(await db.one('SELECT 1 FROM banned_emails WHERE email = $1', [email]));
+
+  async function startSession(res, user) {
+    const token = randomToken();
+    await db.one(
+      'INSERT INTO sessions VALUES ($1, $2, now() + make_interval(days => $3::int))',
+      [sha256(token), user.id, SESSION_DAYS],
+    );
+    res.cookie('tc_session', token, { ...cookieOptions, maxAge: SESSION_DAYS * 864e5 });
+  }
+
+  const me = (user) => ({
+    id: user.id, name: user.name, email: user.email, bio: user.bio, color: user.color,
+    admin: isAdmin(user), colors: COLORS,
+  });
+
+  app.post('/api/login', async (req, res) => {
+    const email = cleanEmail(req.body.email);
+    byIp.check(req.ip);
+    byEmail.check(email);
+    const miss = (message) => {
+      byIp.miss(req.ip);
+      byEmail.miss(email);
+      throw new Friendly(message, 401);
+    };
+    const user = await db.one('SELECT * FROM users WHERE email = $1', [email]);
+    if (!user || !(await checkPassword(String(req.body.password ?? ''), user.password_hash))) {
+      miss('That email or password isn\'t right.');
+    }
+    if (await isBanned(email)) throw new Friendly('This account has been blocked.', 403);
+    if (!(await familyOk(req.body.family))) miss('Your account is right but the family password isn\'t.');
+    byEmail.clear(email);
+    await startSession(res, user);
+    res.json(me(user));
+  });
+
+  app.post('/api/signup', async (req, res) => {
+    byIp.check(req.ip);
+    // The family password comes first so strangers can't learn who has an account.
+    if (!(await familyOk(req.body.family))) {
+      byIp.miss(req.ip);
+      throw new Friendly('That family password isn\'t right.', 401);
+    }
+    const email = emailOk(req.body.email);
+    const name = text(req.body.name, 'Your name', 40);
+    const password = newPassword(req.body.password);
+    if (await isBanned(email)) throw new Friendly('That email has been blocked.', 403);
+    const { n } = await db.one('SELECT count(*)::int AS n FROM users');
+    const user = await db.one(
+      `INSERT INTO users (email, name, color, password_hash, password_sealed) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (email) DO NOTHING RETURNING *`,
+      [email, name, COLORS[n % COLORS.length], await hashPassword(password), vault.seal(password)],
+    );
+    if (!user) throw new Friendly('There\'s already an account with that email. Sign in instead.', 409);
+    await startSession(res, user);
+    res.json(me(user));
+  });
+
+  app.use(['/api', '/auth'], (req, res, next) => {
+    if (req.user) return next();
+    if (req.baseUrl === '/auth') return res.redirect('/login');
+    throw new Friendly('Please sign in.', 401);
+  });
+
+  app.post('/api/logout', async (req, res) => {
+    await db.one('DELETE FROM sessions WHERE token_hash = $1', [req.tokenHash]);
+    res.clearCookie('tc_session', cookieOptions).json({});
+  });
+
+  // Your own account
+
+  app.get('/api/me', async (req, res) => {
+    const channels = await db.all(
+      'SELECT id, title, last_sync, last_error FROM channels WHERE user_id = $1 ORDER BY id', [req.user.id]);
+    res.json({ ...me(req.user), channels, youtubeReady: youtube.ready });
+  });
+
+  app.patch('/api/me', async (req, res) => {
+    const color = COLORS.includes(req.body.color) ? req.body.color : req.user.color;
+    const user = await db.one(
+      'UPDATE users SET name = $2, bio = $3, color = $4 WHERE id = $1 RETURNING *',
+      [req.user.id, text(req.body.name, 'Your name', 40), text(req.body.bio, 'About you', 300, { required: false }), color],
+    );
+    res.json(me(user));
+  });
+
+  const setPassword = async (id, password) => db.one(
+    'UPDATE users SET password_hash = $2, password_sealed = $3 WHERE id = $1',
+    [id, await hashPassword(password), vault.seal(password)],
+  );
+
+  app.post('/api/me/password', async (req, res) => {
+    const key = `change:${req.user.id}`;
+    byEmail.check(key);
+    if (!(await checkPassword(String(req.body.current ?? ''), req.user.password_hash))) {
+      byEmail.miss(key);
+      throw new Friendly('Your current password isn\'t right.');
+    }
+    await setPassword(req.user.id, newPassword(req.body.next));
+    await db.one('DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2', [req.user.id, req.tokenHash]);
+    res.json({});
+  });
+
+  // Videos
+
+  const listVideos = (viewer, { where = 'true', params = [], limit = PAGE, offset = 0 } = {}) => db.all(
+    `SELECT v.id, v.youtube_id, v.title, v.description, v.duration, v.thumb, v.posted_at, v.source, v.user_id,
+       u.name AS user_name, u.color AS user_color,
+       (SELECT count(*)::int FROM likes WHERE video_id = v.id) AS likes,
+       (SELECT count(*)::int FROM comments WHERE video_id = v.id) AS comments,
+       (v.posted_at > now() - interval '14 days' AND v.user_id <> $1
+         AND NOT EXISTS (SELECT 1 FROM views WHERE video_id = v.id AND user_id = $1)) AS fresh
+     FROM videos v JOIN users u ON u.id = v.user_id
+     WHERE NOT v.hidden AND NOT v.removed AND ${where}
+     ORDER BY v.posted_at DESC, v.id DESC LIMIT ${Number(limit)} OFFSET ${Number(offset)}`,
+    [viewer.id, ...params],
+  );
+
+  const intParam = (value) => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 0 || n > 2147483647) throw new Friendly('Couldn\'t find that.', 404);
+    return n;
+  };
+  const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); });
+
+  app.get('/api/videos', async (req, res) => {
+    const offset = intParam(req.query.offset ?? 0);
+    // On Render's free plan the site naps when nobody's on it, so opening the feed
+    // is what kicks off a check for new videos. Don't hold the page up for long.
+    if (!offset) {
+      const check = youtube.syncStale(5).catch((err) => console.error('Sync check failed:', err.message));
+      await Promise.race([check, wait(2500)]);
+    }
+    let where;
+    let params;
+    if (req.query.user) {
+      where = 'v.user_id = $2';
+      params = [intParam(req.query.user)];
+    } else if (req.query.saved) {
+      where = 'EXISTS (SELECT 1 FROM saves WHERE video_id = v.id AND user_id = $1)';
+    }
+    const rows = await listVideos(req.user, { where, params, limit: PAGE + 1, offset });
+    res.json({ videos: rows.slice(0, PAGE), more: rows.length > PAGE });
+  });
+
+  async function findVideo(req) {
+    const [video] = await listVideos(req.user, { where: 'v.id = $2', params: [intParam(req.params.id)], limit: 1 });
+    if (!video) throw new Friendly('That video isn\'t here anymore.', 404);
+    return video;
+  }
+  const mine = (req, row) => row.user_id === req.user.id || isAdmin(req.user);
+
+  app.get('/api/videos/:id', async (req, res) => {
+    const video = await findVideo(req);
+    await db.one('INSERT INTO views VALUES ($1, $2) ON CONFLICT DO NOTHING', [video.id, req.user.id]);
+    const people = (table) => db.all(
+      `SELECT u.id, u.name FROM ${table} t JOIN users u ON u.id = t.user_id WHERE t.video_id = $1 ORDER BY u.name`,
+      [video.id]);
+    const [likedBy, watchedBy, saved, comments, next] = await Promise.all([
+      people('likes'),
+      people('views'),
+      db.one('SELECT 1 FROM saves WHERE video_id = $1 AND user_id = $2', [video.id, req.user.id]),
+      db.all(
+        `SELECT c.id, c.body, c.created_at, c.user_id, u.name AS user_name, u.color AS user_color
+         FROM comments c JOIN users u ON u.id = c.user_id WHERE c.video_id = $1 ORDER BY c.id`, [video.id]),
+      listVideos(req.user, { where: 'v.id <> $2', params: [video.id], limit: 8 }),
+    ]);
+    res.json({
+      video: { ...video, likedBy, watchedBy, saved: Boolean(saved), canEdit: mine(req, video) },
+      comments: comments.map((c) => ({ ...c, canDelete: mine(req, c) })),
+      next,
+    });
+  });
+
+  async function checkLink(req) {
+    const id = parseVideoId(req.body.url);
+    if (!id) throw new Friendly('That doesn\'t look like a YouTube video link.');
+    const old = await db.one('SELECT * FROM videos WHERE youtube_id = $1', [id]);
+    if (old && !old.hidden && !old.removed) {
+      const err = new Friendly('That video is already in the chest.', 409);
+      err.videoId = old.id;
+      throw err;
+    }
+    if (old?.removed && !mine(req, old)) throw new Friendly('That video was taken off the site by its owner or the admin.');
+    return { old, info: await youtube.lookup(id) };
+  }
+
+  app.post('/api/videos/lookup', async (req, res) => {
+    const { info } = await checkLink(req);
+    res.json({ title: info.title, description: info.description.slice(0, 5000), thumb: info.thumb });
+  });
+
+  app.post('/api/videos', async (req, res) => {
+    const title = text(req.body.title, 'The title', 150);
+    const description = text(req.body.description, 'The description', 5000, { required: false });
+    const { old, info } = await checkLink(req);
+    if (old?.removed) {
+      await db.one('UPDATE videos SET removed = false, hidden = false WHERE id = $1', [old.id]);
+      return res.json({ id: old.id });
+    }
+    const row = await db.one(
+      `INSERT INTO videos (youtube_id, user_id, source, title, description, duration, thumb)
+       VALUES ($1, $2, 'link', $3, $4, $5, $6)
+       ON CONFLICT (youtube_id) DO UPDATE SET user_id = excluded.user_id, source = 'link', channel_id = NULL,
+         title = excluded.title, description = excluded.description, duration = excluded.duration,
+         thumb = excluded.thumb, posted_at = now(), hidden = false
+         WHERE videos.hidden
+       RETURNING id`,
+      [info.youtubeId, req.user.id, title, description, info.duration, info.thumb],
+    );
+    if (!row) throw new Friendly('That video is already in the chest.', 409);
+    res.json({ id: row.id });
+  });
+
+  app.patch('/api/videos/:id', async (req, res) => {
+    const video = await findVideo(req);
+    if (!mine(req, video)) throw new Friendly('Only the person who posted it can change it.', 403);
+    if (video.source === 'sync') throw new Friendly('This one comes from YouTube. Change it there and it updates here.');
+    await db.one('UPDATE videos SET title = $2, description = $3 WHERE id = $1', [
+      video.id, text(req.body.title, 'The title', 150),
+      text(req.body.description, 'The description', 5000, { required: false }),
+    ]);
+    res.json({});
+  });
+
+  app.delete('/api/videos/:id', async (req, res) => {
+    const video = await findVideo(req);
+    if (!mine(req, video)) throw new Friendly('Only the person who posted it can remove it.', 403);
+    // Synced videos are marked instead of deleted, or the next sync would bring them back.
+    await db.one(video.source === 'sync'
+      ? 'UPDATE videos SET removed = true WHERE id = $1' : 'DELETE FROM videos WHERE id = $1', [video.id]);
+    res.json({});
+  });
+
+  for (const [route, table] of [['like', 'likes'], ['save', 'saves']]) {
+    app.put(`/api/videos/:id/${route}`, async (req, res) => {
+      const video = await findVideo(req);
+      await db.one(req.body.on
+        ? `INSERT INTO ${table} VALUES ($1, $2) ON CONFLICT DO NOTHING`
+        : `DELETE FROM ${table} WHERE video_id = $1 AND user_id = $2`, [video.id, req.user.id]);
+      res.json({});
+    });
+  }
+
+  app.post('/api/videos/:id/comments', async (req, res) => {
+    const video = await findVideo(req);
+    await db.one('INSERT INTO comments (video_id, user_id, body) VALUES ($1, $2, $3)',
+      [video.id, req.user.id, text(req.body.body, 'Your comment', 2000)]);
+    res.json({});
+  });
+
+  app.delete('/api/comments/:id', async (req, res) => {
+    const comment = await db.one('SELECT * FROM comments WHERE id = $1', [intParam(req.params.id)]);
+    if (!comment) throw new Friendly('That comment is already gone.', 404);
+    if (!mine(req, comment)) throw new Friendly('You can only delete your own comments.', 403);
+    await db.one('DELETE FROM comments WHERE id = $1', [comment.id]);
+    res.json({});
+  });
+
+  // People and search
+
+  const listPeople = (where = 'true', params = []) => db.all(
+    `SELECT u.id, u.name, u.bio, u.color, u.created_at,
+       (SELECT count(*)::int FROM videos v WHERE v.user_id = u.id AND NOT v.hidden AND NOT v.removed) AS videos
+     FROM users u WHERE NOT EXISTS (SELECT 1 FROM banned_emails b WHERE b.email = u.email) AND ${where}
+     ORDER BY videos DESC, u.name`, params);
+
+  app.get('/api/people', async (req, res) => res.json({ people: await listPeople() }));
+
+  app.get('/api/people/:id', async (req, res) => {
+    const [person] = await listPeople('u.id = $1', [intParam(req.params.id)]);
+    if (!person) throw new Friendly('That person isn\'t here anymore.', 404);
+    res.json({ person });
+  });
+
+  app.get('/api/search', async (req, res) => {
+    const words = String(req.query.q ?? '').trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 8)
+      .map((w) => `%${w.replace(/[\\%_]/g, '\\$&')}%`);
+    if (!words.length) return res.json({ videos: [], people: [] });
+    const every = (sql, start) => words.map((_, i) => `(${sql.replaceAll('?', `$${i + start}`)})`).join(' AND ');
+    const [videos, people] = await Promise.all([
+      listVideos(req.user, {
+        where: every('v.title ILIKE ? OR v.description ILIKE ? OR u.name ILIKE ?', 2), params: words, limit: 60 }),
+      listPeople(every('u.name ILIKE ?', 1), words),
+    ]);
+    res.json({ videos, people });
+  });
+
+  // Linking YouTube
+
+  app.get('/auth/youtube', (req, res) => {
+    if (!youtube.ready) return res.redirect('/settings?youtube=off');
+    const state = randomToken();
+    res.cookie('tc_oauth', `${req.user.id}.${state}`, { ...cookieOptions, maxAge: 15 * 60e3 });
+    res.redirect(youtube.authUrl(state));
+  });
+
+  app.get('/auth/youtube/callback', async (req, res) => {
+    const expected = cookies(req).tc_oauth;
+    res.clearCookie('tc_oauth', cookieOptions);
+    const done = (result) => res.redirect(`/settings?youtube=${encodeURIComponent(result)}`);
+    if (req.query.error) return done('Linking was cancelled.');
+    if (!expected || expected !== `${req.user.id}.${req.query.state}`) return done('That link ran out. Try again.');
+    try {
+      done(await youtube.link(req.user.id, String(req.query.code)) ?? 'ok');
+    } catch (err) {
+      if (!(err instanceof Friendly)) console.error('Linking failed:', err.message);
+      done(err instanceof Friendly ? err.message : 'Something went wrong talking to YouTube. Try again.');
+    }
+  });
+
+  async function findChannel(req) {
+    const channel = await db.one('SELECT * FROM channels WHERE id = $1', [intParam(req.params.id)]);
+    if (!channel || !mine(req, channel)) throw new Friendly('Couldn\'t find that YouTube account.', 404);
+    return channel;
+  }
+
+  app.post('/api/channels/:id/sync', async (req, res) => {
+    const problem = await youtube.sync(await findChannel(req));
+    if (problem) throw new Friendly(problem, 502);
+    res.json({});
+  });
+
+  app.delete('/api/channels/:id', async (req, res) => {
+    await youtube.unlink(await findChannel(req));
+    res.json({});
+  });
+
+  // Admin. Everyone else gets the same answer as for a page that doesn't exist.
+
+  const admin = express.Router();
+  app.use('/api/admin', (req, res, next) => {
+    if (!isAdmin(req.user)) throw new Friendly('Couldn\'t find that.', 404);
+    next();
+  }, admin);
+
+  admin.get('/', async (req, res) => {
+    const [users, blocked, channels, family] = await Promise.all([
+      db.all(
+        `SELECT u.id, u.name, u.email, u.color, u.created_at, u.last_seen,
+           (SELECT count(*)::int FROM videos v WHERE v.user_id = u.id AND NOT v.hidden AND NOT v.removed) AS videos,
+           EXISTS (SELECT 1 FROM banned_emails b WHERE b.email = u.email) AS banned
+         FROM users u ORDER BY u.id`),
+      db.all('SELECT email FROM banned_emails ORDER BY created_at DESC'),
+      db.all(
+        `SELECT c.id, c.title, c.last_sync, c.last_error, u.name AS user_name
+         FROM channels c JOIN users u ON u.id = c.user_id ORDER BY c.id`),
+      familyPassword(),
+    ]);
+    res.json({ users: users.map((u) => ({ ...u, admin: isAdmin(u) })), blocked, channels, family });
+  });
+
+  async function findUser(req, { allowAdmin = false } = {}) {
+    const user = await db.one('SELECT * FROM users WHERE id = $1', [intParam(req.params.id)]);
+    if (!user) throw new Friendly('That account is already gone.', 404);
+    if (!allowAdmin && isAdmin(user)) throw new Friendly('You can\'t do that to the admin account.');
+    return user;
+  }
+
+  admin.get('/users/:id/password', async (req, res) => {
+    const password = vault.open((await findUser(req, { allowAdmin: true })).password_sealed);
+    if (password === null) throw new Friendly('Can\'t read it because SECRET_KEY changed. Set a new one for them.');
+    res.json({ password });
+  });
+
+  admin.put('/users/:id/password', async (req, res) => {
+    const user = await findUser(req);
+    await setPassword(user.id, newPassword(req.body.password));
+    await db.one('DELETE FROM sessions WHERE user_id = $1', [user.id]);
+    byEmail.clear(user.email);
+    res.json({});
+  });
+
+  admin.delete('/users/:id', async (req, res) => {
+    const user = await findUser(req);
+    if (req.body.ban) await db.one('INSERT INTO banned_emails (email) VALUES ($1) ON CONFLICT DO NOTHING', [user.email]);
+    for (const channel of await db.all('SELECT * FROM channels WHERE user_id = $1', [user.id])) {
+      await youtube.unlink(channel);
+    }
+    await db.one('DELETE FROM users WHERE id = $1', [user.id]);
+    res.json({});
+  });
+
+  admin.put('/banned', async (req, res) => {
+    const email = emailOk(req.body.email);
+    if (email === adminEmail) throw new Friendly('You can\'t block yourself.');
+    if (req.body.on) {
+      await db.one('INSERT INTO banned_emails (email) VALUES ($1) ON CONFLICT DO NOTHING', [email]);
+      await db.one('DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE email = $1)', [email]);
+    } else {
+      await db.one('DELETE FROM banned_emails WHERE email = $1', [email]);
+    }
+    res.json({});
+  });
+
+  admin.put('/family', async (req, res) => {
+    const next = text(req.body.password, 'The family password', 200);
+    if (next.length < 6) throw new Friendly('Make the family password at least 6 characters.');
+    await db.one("UPDATE settings SET value = $1 WHERE key = 'family_password'", [vault.seal(next)]);
+    if (req.body.signOut) await db.one('DELETE FROM sessions WHERE user_id <> $1', [req.user.id]);
+    res.json({});
+  });
+
+  app.use('/api', () => { throw new Friendly('Couldn\'t find that.', 404); });
+
+  // Every other address is the app itself, but a missing file is just missing.
+  app.get('/{*page}', (req, res) => {
+    if (path.extname(req.path)) return res.status(404).send('Not found');
+    res.set('Cache-Control', 'no-cache').sendFile(path.join(PUBLIC, 'index.html'));
+  });
+
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const known = err instanceof Friendly || (err.status >= 400 && err.status < 500);
+    if (!known) console.error(err);
+    const message = err instanceof Friendly ? err.message : 'Something went wrong. Try again.';
+    res.status(known ? err.status : 500).json({ error: message, videoId: err.videoId });
+  });
+
+  return app;
+}
