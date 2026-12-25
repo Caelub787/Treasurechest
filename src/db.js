@@ -43,8 +43,9 @@ CREATE TABLE IF NOT EXISTS channels (
   last_sync timestamptz,
   last_error text
 );
--- Off means new videos wait for their owner to pick them. Accounts linked before this was a choice stay on.
-ALTER TABLE channels ADD COLUMN IF NOT EXISTS auto_share boolean NOT NULL DEFAULT true;
+-- Which new videos get shared on their own: none, unlisted or all. The rest wait for their
+-- owner to pick them. Accounts linked before this was a choice keep sharing unlisted ones.
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS auto_share text NOT NULL DEFAULT 'unlisted';
 CREATE TABLE IF NOT EXISTS videos (
   id serial PRIMARY KEY,
   youtube_id text NOT NULL UNIQUE,
@@ -59,6 +60,7 @@ CREATE TABLE IF NOT EXISTS videos (
   hidden boolean NOT NULL DEFAULT false,
   removed boolean NOT NULL DEFAULT false -- on YouTube, but not shared here
 );
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS privacy text NOT NULL DEFAULT 'unlisted';
 CREATE INDEX IF NOT EXISTS videos_posted ON videos (posted_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS comments (
   id serial PRIMARY KEY,

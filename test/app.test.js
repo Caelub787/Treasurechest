@@ -182,11 +182,11 @@ test('linked account shares unlisted videos and keeps up with YouTube', async ()
   assert.equal(await count(), 0);
   const route = `/api/channels/${/\d+/.exec(landed)[0]}`;
   const all = (await dad(route)).data;
-  assert.equal(all.channel.autoShare, false);
-  assert.equal(all.videos.length, 61);
+  assert.equal(all.channel.autoShare, 'none');
+  assert.equal(all.videos.length, 62);
   assert.ok(all.videos.every((v) => !v.shared));
-  await dad.put(`${route}/videos`, { ids: all.videos.map((v) => v.id), shared: true });
-  await dad.put(`${route}/auto`, { on: true });
+  await dad.put(`${route}/videos`, { ids: all.videos.filter((v) => v.privacy === 'unlisted').map((v) => v.id), shared: true });
+  await dad.put(`${route}/auto`, { mode: 'unlisted' });
   assert.equal(await count(), 61);
   const find = async (q) => (await dad(`/api/search?q=${q}`)).data.videos;
   assert.equal((await find('secret')).length, 0);
@@ -250,7 +250,7 @@ test('picking which videos to share', async () => {
   // Only Mom can see or change her list.
   for (const c of [kid, boss]) {
     assert.equal((await c(route)).status, 404);
-    assert.equal((await c.put(`${route}/auto`, { on: true })).status, 404);
+    assert.equal((await c.put(`${route}/auto`, { mode: 'unlisted' })).status, 404);
     assert.equal((await c.put(`${route}/videos`, { ids: [start['Surprise plans'].id], shared: true })).status, 404);
   }
 
@@ -258,12 +258,27 @@ test('picking which videos to share', async () => {
   yt.videos.push(ytVideo('pick0000003', 'Waits'));
   await mom.post(`${route}/sync`);
   assert.deepEqual(await titles(kid), ['Birthday']);
-  await mom.put(`${route}/auto`, { on: true });
+  await mom.put(`${route}/auto`, { mode: 'unlisted' });
   yt.videos.push(ytVideo('pick0000004', 'Right away'));
   await mom.post(`${route}/sync`);
   assert.deepEqual((await titles(kid)).sort(), ['Birthday', 'Right away']);
   const [mine] = (await mom('/api/me')).data.channels;
-  assert.deepEqual([mine.shared, mine.total, mine.auto_share], [2, 4, true]);
+  assert.deepEqual([mine.shared, mine.total, mine.auto_share], [2, 4, 'unlisted']);
+
+  // Public videos can be picked too, and only share themselves on 'all'.
+  yt.videos.push(ytVideo('pick0000005', 'Public one', 'public'), ytVideo('pick0000006', 'No embeds', 'public', false));
+  await mom.post(`${route}/sync`);
+  assert.equal((await titles(kid)).length, 2);
+  const now = await list();
+  assert.equal(now['Public one'].privacy, 'public');
+  assert.equal(now['No embeds'], undefined);
+  await mom.put(`${route}/videos`, { ids: [now['Public one'].id], shared: true });
+  assert.ok((await titles(kid)).includes('Public one'));
+  await mom.put(`${route}/auto`, { mode: 'all' });
+  yt.videos.push(ytVideo('pick0000007', 'Public later', 'public'));
+  await mom.post(`${route}/sync`);
+  assert.ok((await titles(kid)).includes('Public later'));
+  assert.equal((await mom.put(`${route}/auto`, { mode: 'junk' })).status, 400);
 
   // Ids from somebody else's channel are ignored.
   yt.videos.push(ytVideo('kidsvideo01', 'Kid clip'));
@@ -274,7 +289,7 @@ test('picking which videos to share', async () => {
 
   // Unlinking forgets what was never shared.
   await mom.del(route);
-  assert.equal((await db.all("SELECT 1 FROM videos WHERE youtube_id LIKE 'pick%'")).length, 2);
+  assert.equal((await db.all("SELECT 1 FROM videos WHERE youtube_id LIKE 'pick%'")).length, 4);
 });
 
 test('linking checks that the same person started it', async () => {

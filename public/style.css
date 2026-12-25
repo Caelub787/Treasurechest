@@ -217,6 +217,10 @@ legend { font-weight: 700; padding: 0; margin-bottom: 7px; }
 .choice .thumb .new { display: none; }
 .choice:has(.switch:not(:checked)) .thumb { filter: grayscale(1); opacity: .55; }
 .bulk { margin: 14px 0; }
+.kinds { margin-bottom: 14px; }
+.note { margin: 18px 0 0; }
+#auto .choice { padding: 9px 0; }
+#auto input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--sea); }
 .switch { appearance: none; flex: none; width: 54px; height: 32px; margin: 0; border-radius: 16px; background: #8ba3aa; position: relative; cursor: pointer; transition: background .2s; }
 .switch::after { content: ''; position: absolute; left: 4px; top: 4px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform .3s var(--spring); }
 .switch:checked { background: var(--sea); }

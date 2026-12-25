@@ -556,14 +556,15 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
   app.get('/api/channels/:id', async (req, res) => {
     const { id, title, auto_share: autoShare, last_sync: lastSync, last_error: lastError } = await ownChannel(req);
     const videos = await db.all(
-      `SELECT id, youtube_id, title, duration, posted_at, NOT removed AS shared FROM videos
+      `SELECT id, youtube_id, title, duration, posted_at, privacy, NOT removed AS shared FROM videos
        WHERE channel_id = $1 AND NOT hidden ORDER BY posted_at DESC, id DESC`, [id]);
     res.json({ channel: { id, title, autoShare, lastSync, lastError }, videos });
   });
 
   app.put('/api/channels/:id/auto', async (req, res) => {
     const channel = await ownChannel(req);
-    await db.one('UPDATE channels SET auto_share = $2 WHERE id = $1', [channel.id, req.body.on === true]);
+    if (!['none', 'unlisted', 'all'].includes(req.body.mode)) throw new Friendly('Pick one of the choices.');
+    await db.one('UPDATE channels SET auto_share = $2 WHERE id = $1', [channel.id, req.body.mode]);
     res.json({});
   });
 

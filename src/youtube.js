@@ -119,7 +119,7 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
     }
     const row = await db.one(
       `INSERT INTO channels (user_id, youtube_channel_id, title, uploads_playlist, token_sealed, auto_share)
-       VALUES ($1, $2, $3, $4, $5, false)
+       VALUES ($1, $2, $3, $4, $5, 'none')
        ON CONFLICT (youtube_channel_id) DO UPDATE SET title = excluded.title,
          uploads_playlist = excluded.uploads_playlist, token_sealed = excluded.token_sealed, last_error = NULL
        RETURNING *`,
@@ -131,7 +131,7 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
 
   async function doSync(channel) {
     const token = await accessToken(channel);
-    const ids = [];
+    const found = new Set();
     let pageToken = '';
     do {
       let page;
@@ -144,38 +144,33 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
         if (err.reason !== 'playlistNotFound') throw err;
         page = {};
       }
-      ids.push(...(page.items ?? []).map((item) => item.contentDetails.videoId));
+      for (const item of page.items ?? []) found.add(item.contentDetails.videoId);
       pageToken = page.nextPageToken ?? '';
     } while (pageToken);
 
+    const ids = [...found];
     const keep = [];
     for (let i = 0; i < ids.length; i += 50) {
       const batch = await api('videos', {
         part: 'snippet,contentDetails,status', id: ids.slice(i, i + 50).join(','), maxResults: 50,
       }, token);
-      for (const video of (batch.items ?? []).map(tidy)) {
-        if (video.privacy === 'private') continue;
-        const values = [video.title, video.description, video.duration, video.thumb];
-        if (video.privacy === 'unlisted') {
-          await db.one(
-            `INSERT INTO videos (title, description, duration, thumb, youtube_id, user_id, channel_id, source, posted_at, removed)
-             SELECT $1, $2, $3, $4, $5, $6, c.id, 'sync', $8, NOT c.auto_share
-             FROM channels c WHERE c.id = $7
-             ON CONFLICT (youtube_id) DO UPDATE SET title = excluded.title, description = excluded.description,
-               duration = excluded.duration, thumb = excluded.thumb, user_id = excluded.user_id,
-               channel_id = excluded.channel_id, source = 'sync', posted_at = excluded.posted_at, hidden = false`,
-            [...values, video.youtubeId, channel.user_id, channel.id, video.publishedAt],
-          );
-        } else {
-          // Public videos aren't pulled in, but one that was already here stays.
-          await db.one(
-            `UPDATE videos SET title = $1, description = $2, duration = $3, thumb = $4, hidden = false
-             WHERE youtube_id = $5 AND channel_id = $6`,
-            [...values, video.youtubeId, channel.id],
-          );
-        }
-        keep.push(video.youtubeId);
-      }
+      // Nobody else can play private videos, or ones that aren't allowed on other sites.
+      const videos = (batch.items ?? []).map(tidy).filter((v) => v.privacy !== 'private' && v.embeddable);
+      keep.push(...videos.map((v) => v.youtubeId));
+      // The date stays put for videos already here, so one somebody posted by link doesn't jump around.
+      await db.one(
+        `INSERT INTO videos (youtube_id, title, description, duration, thumb, privacy, posted_at,
+           user_id, channel_id, source, removed)
+         SELECT v."youtubeId", v.title, v.description, v.duration, v.thumb, v.privacy, v."publishedAt",
+           c.user_id, c.id, 'sync', NOT (c.auto_share = 'all' OR c.auto_share = v.privacy)
+         FROM channels c, jsonb_to_recordset($2::text::jsonb) AS v("youtubeId" text, title text, description text,
+           duration int, thumb text, privacy text, "publishedAt" timestamptz)
+         WHERE c.id = $1
+         ON CONFLICT (youtube_id) DO UPDATE SET title = excluded.title, description = excluded.description,
+           duration = excluded.duration, thumb = excluded.thumb, privacy = excluded.privacy,
+           user_id = excluded.user_id, channel_id = excluded.channel_id, source = 'sync', hidden = false`,
+        [channel.id, JSON.stringify(videos)],
+      );
     }
     // Anything deleted or made private on YouTube drops off the site too.
     await db.one('UPDATE videos SET hidden = true WHERE channel_id = $1 AND NOT (youtube_id = ANY($2::text[]))',
