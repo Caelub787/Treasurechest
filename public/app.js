@@ -240,7 +240,7 @@ function door(joining) {
       <button class="btn gold wide">${joining ? 'Join the family' : 'Open the chest'}</button>
       <p class="swap">${joining
         ? html`Already have an account? <a href="/login">Sign in</a>`
-        : html`First time here? <a href="/join">Make an account</a><br>Forgot your password? Ask the site admin, they can look it up.`}</p>
+        : html`First time here? <a href="/join">Make an account</a><br>Forgot your password? Ask the site admin, they can look it up.`}<br><a href="/privacy" data-real>Privacy and rules</a></p>
     </form>
   </div>`;
   const form = $('#door');

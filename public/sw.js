@@ -22,7 +22,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== location.origin || /^\/(api|auth)\//.test(url.pathname)) return;
+  if (request.method !== 'GET' || url.origin !== location.origin || /^\/(api\/|auth\/|privacy)/.test(url.pathname)) return;
   const key = request.mode === 'navigate' ? '/' : url.pathname;
   if (!FILES.includes(key)) return;
   event.respondWith((async () => {

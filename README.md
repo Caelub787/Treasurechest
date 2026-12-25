@@ -9,19 +9,18 @@ A private video feed for the family. Link a YouTube account and its unlisted vid
 Render's own free database gets deleted after about a month, so use Neon for this part.
 
 1. Sign up at https://neon.com and make a project.
-2. Copy the connection string. It starts with `postgresql://`.
+2. Press **Connect** and copy the connection string. It starts with `postgresql://`.
 
 ### 2. Get the Google keys
 
 1. Go to https://console.cloud.google.com and make a project.
 2. Search for **YouTube Data API v3** and turn it on.
 3. Open **Google Auth Platform** and fill in the app name and your email. Pick **External** for who can use it.
-4. Under **Audience**, press **Publish app** so it says **In production**. If it stays on Testing, the YouTube link breaks every 7 days.
-5. Under **Clients**, create a client. Pick **Web application**. Copy the client ID and the client secret.
+4. Under **Clients**, create a client. Pick **Web application**. Copy the client ID and the client secret right away, since Google may not show the secret again.
 
 ### 3. Set it up on Render
 
-1. On https://dashboard.render.com press **New**, then **Blueprint**, and pick this repository and branch. Render reads `render.yaml` for you.
+1. On https://dashboard.render.com press **New**, then **Blueprint**, and pick this repository and the `main` branch. Render reads `render.yaml` for you.
 2. Fill in what it asks for:
 
 | Name | What goes in it |
@@ -35,11 +34,13 @@ Render's own free database gets deleted after about a month, so use Neon for thi
 
 3. Deploy it, then copy the site's address, like `https://treasure-chest.onrender.com`.
 
-### 4. Tell Google the address
+### 4. Finish up at Google
 
-Go back to **Clients**, open your client, and add this under **Authorized redirect URIs**, using your own address:
+Use your own address in place of `YOUR-SITE.onrender.com`.
 
-    https://YOUR-SITE.onrender.com/auth/youtube/callback
+1. Under **Clients**, open your client and add this to **Authorized redirect URIs**: `https://YOUR-SITE.onrender.com/auth/youtube/callback`
+2. Under **Branding**, put `https://YOUR-SITE.onrender.com` as the home page and `https://YOUR-SITE.onrender.com/privacy` as both the privacy policy and terms links. Add `YOUR-SITE.onrender.com` under **Authorized domains** and save.
+3. Under **Audience**, press **Publish app** so it says **In production**. The button stays off until Branding is filled in. If it stays on Testing, the YouTube link breaks every 7 days.
 
 ### 5. Link YouTube
 

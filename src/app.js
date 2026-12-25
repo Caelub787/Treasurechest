@@ -132,6 +132,8 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
   });
   const worker = serviceWorker();
   app.get('/sw.js', (req, res) => res.set('Cache-Control', 'no-cache').type('js').send(worker));
+  // Google wants a privacy page anybody can read before it allows linking YouTube.
+  app.get('/privacy', (req, res) => res.sendFile(path.join(PUBLIC, 'privacy.html')));
   app.use(express.static(PUBLIC, { index: false, maxAge: 0 }));
 
   const isAdmin = (user) => user.email === adminEmail;

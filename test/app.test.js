@@ -130,6 +130,12 @@ test('nothing is visible without signing in', async () => {
   }
 });
 
+test('the privacy page is open to everybody', async () => {
+  const res = await fetch(`${base}/privacy`);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Limited Use/);
+});
+
 test('signing in needs all three things', async () => {
   await join('triple');
   const good = { email: 'triple@example.com', password: 'triple-password', family: FAMILY };
