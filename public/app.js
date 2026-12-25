@@ -412,7 +412,9 @@ async function watch(main, id) {
     async remove() {
       const sure = await ask({
         title: 'Remove this video?', yes: 'Remove it', danger: true,
-        note: 'It comes off this site for everybody. It stays on YouTube.',
+        note: v.source === 'sync'
+          ? 'It comes off this site for everybody but stays on YouTube. Its owner can share it again from their account page.'
+          : 'It comes off this site for everybody. It stays on YouTube.',
       });
       if (!sure) return;
       await api(`/videos/${id}`, { method: 'DELETE' });
@@ -472,9 +474,8 @@ async function settings(main, _, params) {
       <button class="btn plain" id="out">Sign out</button></div>
     <section class="sheet">
       <h2>YouTube</h2>
-      ${result === 'ok' && html`<p class="good">You're linked. Your unlisted videos are in the chest.</p>`}
-      ${result && result !== 'ok' && result !== 'off' && html`<p class="problem">${result}</p>`}
-      <p>Link your YouTube and every unlisted video on it gets shared here, including ones you upload later. Private and public videos are left out. This site can only look, it can't change anything on your YouTube.</p>
+      ${result && result !== 'off' && html`<p class="problem">${result}</p>`}
+      <p>Link your YouTube to share your unlisted videos here. You pick which ones, and whether new ones get shared on their own. Private and public videos are left out. This site can only look, it can't change anything on your YouTube.</p>
       ${me.channels.map((c) => channelRow(c))}
       ${me.youtubeReady
         ? html`<p><a class="btn ${me.channels.length ? 'plain' : 'gold'}" href="/auth/youtube" data-real>${me.channels.length ? 'Link another or link again' : 'Link my YouTube'}</a></p>`
@@ -519,8 +520,9 @@ async function settings(main, _, params) {
 }
 
 const channelRow = (c) => html`<div class="line"><div><b>${c.title}</b>${c.user_name && html` <span class="quiet">(${c.user_name})</span>`}<br>
-  <small class="${c.last_error ? 'bad' : ''}">${c.last_error ?? (c.last_sync ? `Checked ${ago(c.last_sync)}` : 'Not checked yet')}</small></div>
-  <div class="row"><button type="button" class="btn plain small" data-sync="${c.id}">Check now</button>
+  <small class="${c.last_error ? 'bad' : ''}">${c.last_error ?? (c.last_sync ? `Checked ${ago(c.last_sync)}` : 'Not checked yet')}</small>
+  ${'total' in c && html`<br><small>Sharing ${c.shared} of ${plural(c.total, 'video')}. New ones ${c.auto_share ? 'get shared on their own' : 'wait for you to pick them'}.</small>`}</div>
+  <div class="row">${'total' in c && html`<a class="btn gold small" href="/channel/${c.id}">Pick videos</a>`}<button type="button" class="btn plain small" data-sync="${c.id}">Check now</button>
   <button type="button" class="btn plain small" data-unlink="${c.id}">Unlink</button></div></div>`;
 
 function channelButtons(main) {
@@ -542,6 +544,79 @@ function channelButtons(main) {
       history.replaceState(null, '', location.pathname);
       refresh();
     });
+  });
+}
+
+// Choosing which of your own YouTube videos the family gets to see.
+async function channel(main, id, params) {
+  document.title = 'Pick videos';
+  const { channel: c, videos } = await api(`/channels/${id}`);
+  const tick = (attrs, on, label) => html`<input class="switch" type="checkbox" role="switch" ${attrs} ${on ? 'checked' : ''} aria-label="${label}">`;
+  main.innerHTML = html`<div class="narrow"><h1 class="title">Pick what to share</h1>
+    <section class="sheet">
+      ${params.get('linked') && html`<p class="good">${c.title} is linked!</p>`}
+      ${c.lastError && html`<p class="problem">${c.lastError}</p>`}
+      <label class="choice"><span><b>Share new videos automatically</b>
+        <small>When this is on, every unlisted video you upload from now on shows up here by itself. When it's off, new ones wait on this page until you turn them on.</small></span>
+        ${tick(html`id="auto"`, c.autoShare, 'Share new videos automatically')}</label>
+    </section>
+    <section class="sheet">
+      <div class="row spread"><h2>Your unlisted videos</h2><button class="btn plain small" data-sync="${c.id}">Check for new ones</button></div>
+      ${videos.length ? html`<p><b id="count"></b> The family can only see the ones you turn on. Changes save right away.</p>
+        ${videos.length > 8 && html`<input type="search" id="narrow" placeholder="Find one of your videos" aria-label="Find one of your videos">`}
+        <div class="row bulk"><button class="btn plain small" data-all="on">Share all</button><button class="btn plain small" data-all="off">Share none</button></div>
+        <div class="choices">${videos.map((v) => html`<label class="choice" data-video="${v.id}">${thumb(v)}
+          <span><b>${v.title}</b><small>${day(v.posted_at)}</small></span>
+          ${tick('', v.shared, `Share ${v.title}`)}</label>`)}</div>`
+      : html`<p class="quiet">No unlisted videos on this YouTube yet. When you upload one, it'll be listed here.</p>`}
+    </section>
+    <p><a class="btn gold" href="/">Done</a></p></div>`;
+  channelButtons(main);
+
+  $('#auto', main).onchange = async ({ target }) => {
+    target.disabled = true;
+    try {
+      await api(`/channels/${id}/auto`, { method: 'PUT', body: { on: target.checked } });
+      toast(target.checked ? 'New videos will be shared automatically' : 'New videos will wait for you');
+    } catch (err) {
+      target.checked = !target.checked;
+      toast(err.message);
+    }
+    target.disabled = false;
+  };
+  if (!videos.length) return;
+
+  const rows = [...main.querySelectorAll('[data-video]')];
+  const box = (row) => $('input', row);
+  const count = () => { $('#count', main).textContent = `Sharing ${rows.filter((r) => box(r).checked).length} of ${videos.length}.`; };
+  const save = async (changed, on) => {
+    changed.forEach((r) => { box(r).checked = on; box(r).disabled = true; });
+    count();
+    try {
+      await api(`/channels/${id}/videos`, { method: 'PUT', body: { ids: changed.map((r) => Number(r.dataset.video)), shared: on } });
+    } catch (err) {
+      changed.forEach((r) => { box(r).checked = !on; });
+      toast(err.message);
+    }
+    changed.forEach((r) => { box(r).disabled = false; });
+    count();
+  };
+  count();
+  $('.choices', main).addEventListener('change', ({ target }) => save([target.closest('[data-video]')], target.checked));
+  main.querySelectorAll('[data-all]').forEach((b) => {
+    const on = b.dataset.all === 'on';
+    // With a search typed in, this only touches the ones showing.
+    b.onclick = () => attempt(b, async () => {
+      const changed = rows.filter((r) => !r.hidden && box(r).checked !== on);
+      if (changed.length) await save(changed, on);
+    });
+  });
+  $('#narrow', main)?.addEventListener('input', ({ target }) => {
+    const words = target.value.toLowerCase().split(/\s+/);
+    rows.forEach((r) => { r.hidden = !words.every((w) => $('b', r).textContent.toLowerCase().includes(w)); });
+    const some = target.value.trim();
+    $('[data-all=on]', main).textContent = some ? 'Share these' : 'Share all';
+    $('[data-all=off]', main).textContent = some ? 'Don\'t share these' : 'Share none';
   });
 }
 
@@ -641,7 +716,7 @@ async function admin(main) {
 
 const routes = [
   [/^\/$/, home], [/^\/watch\/(\d+)$/, watch], [/^\/people$/, people], [/^\/person\/(\d+)$/, person],
-  [/^\/search$/, search], [/^\/saved$/, saved], [/^\/post$/, post], [/^\/settings$/, settings], [/^\/admin$/, admin],
+  [/^\/search$/, search], [/^\/saved$/, saved], [/^\/post$/, post], [/^\/settings$/, settings], [/^\/channel\/(\d+)$/, channel], [/^\/admin$/, admin],
 ];
 
 let turn = 0;

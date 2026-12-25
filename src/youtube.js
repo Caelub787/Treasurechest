@@ -118,15 +118,15 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
       throw new Friendly('That YouTube channel is already linked to someone else here.');
     }
     const row = await db.one(
-      `INSERT INTO channels (user_id, youtube_channel_id, title, uploads_playlist, token_sealed)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO channels (user_id, youtube_channel_id, title, uploads_playlist, token_sealed, auto_share)
+       VALUES ($1, $2, $3, $4, $5, false)
        ON CONFLICT (youtube_channel_id) DO UPDATE SET title = excluded.title,
          uploads_playlist = excluded.uploads_playlist, token_sealed = excluded.token_sealed, last_error = NULL
        RETURNING *`,
       [userId, channel.id, channel.snippet.title, channel.contentDetails.relatedPlaylists.uploads,
         vault.seal(tokens.refresh_token)],
     );
-    return sync(row);
+    return { id: row.id, problem: await sync(row) };
   }
 
   async function doSync(channel) {
@@ -158,9 +158,9 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
         const values = [video.title, video.description, video.duration, video.thumb];
         if (video.privacy === 'unlisted') {
           await db.one(
-            `INSERT INTO videos (title, description, duration, thumb, youtube_id, user_id, channel_id, source, posted_at)
-             SELECT $1, $2, $3, $4, $5, $6, $7, 'sync', $8
-             WHERE EXISTS (SELECT 1 FROM channels WHERE id = $7)
+            `INSERT INTO videos (title, description, duration, thumb, youtube_id, user_id, channel_id, source, posted_at, removed)
+             SELECT $1, $2, $3, $4, $5, $6, c.id, 'sync', $8, NOT c.auto_share
+             FROM channels c WHERE c.id = $7
              ON CONFLICT (youtube_id) DO UPDATE SET title = excluded.title, description = excluded.description,
                duration = excluded.duration, thumb = excluded.thumb, user_id = excluded.user_id,
                channel_id = excluded.channel_id, source = 'sync', posted_at = excluded.posted_at, hidden = false`,
@@ -214,6 +214,8 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
   }
 
   async function unlink(channel) {
+    // Shared videos stay. The site has no reason to remember the rest.
+    await db.one('DELETE FROM videos WHERE channel_id = $1 AND (removed OR hidden)', [channel.id]);
     await db.one('DELETE FROM channels WHERE id = $1', [channel.id]);
     const token = vault.open(channel.token_sealed);
     if (token) {

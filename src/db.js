@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS channels (
   last_sync timestamptz,
   last_error text
 );
+-- Off means new videos wait for their owner to pick them. Accounts linked before this was a choice stay on.
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS auto_share boolean NOT NULL DEFAULT true;
 CREATE TABLE IF NOT EXISTS videos (
   id serial PRIMARY KEY,
   youtube_id text NOT NULL UNIQUE,
@@ -45,7 +47,7 @@ CREATE TABLE IF NOT EXISTS videos (
   thumb text NOT NULL,
   posted_at timestamptz NOT NULL DEFAULT now(),
   hidden boolean NOT NULL DEFAULT false,
-  removed boolean NOT NULL DEFAULT false
+  removed boolean NOT NULL DEFAULT false -- on YouTube, but not shared here
 );
 CREATE INDEX IF NOT EXISTS videos_posted ON videos (posted_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS comments (

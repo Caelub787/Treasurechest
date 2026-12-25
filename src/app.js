@@ -164,7 +164,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     }
     next();
   });
-  app.use('/api', express.json({ limit: '50kb' }), (req, res, next) => {
+  app.use('/api', express.json({ limit: '100kb' }), (req, res, next) => {
     req.body ??= {};
     next();
   });
@@ -254,7 +254,10 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
 
   app.get('/api/me', async (req, res) => {
     const channels = await db.all(
-      'SELECT id, title, last_sync, last_error FROM channels WHERE user_id = $1 ORDER BY id', [req.user.id]);
+      `SELECT c.id, c.title, c.last_sync, c.last_error, c.auto_share, count(v.id)::int AS total,
+         (count(v.id) FILTER (WHERE NOT v.removed))::int AS shared
+       FROM channels c LEFT JOIN videos v ON v.channel_id = c.id AND NOT v.hidden
+       WHERE c.user_id = $1 GROUP BY c.id ORDER BY c.id`, [req.user.id]);
     res.json({ ...me(req.user), channels, youtubeReady: youtube.ready });
   });
 
@@ -364,7 +367,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
       err.videoId = old.id;
       throw err;
     }
-    if (old?.removed && !mine(req, old)) throw new Friendly('That video was taken off the site by its owner or the admin.');
+    if (old?.removed && !mine(req, old)) throw new Friendly('The owner of that video isn\'t sharing it here.');
     return { old, info: await youtube.lookup(id) };
   }
 
@@ -485,7 +488,9 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     if (req.query.error) return done('Linking was cancelled.');
     if (!expected || expected !== `${req.user.id}.${req.query.state}`) return done('That link ran out. Try again.');
     try {
-      done(await youtube.link(req.user.id, String(req.query.code)) ?? 'ok');
+      const { id, problem } = await youtube.link(req.user.id, String(req.query.code));
+      if (problem) done(problem);
+      else res.redirect(`/channel/${id}?linked=1`);
     } catch (err) {
       if (!(err instanceof Friendly)) console.error('Linking failed:', err.message);
       done(err instanceof Friendly ? err.message : 'Something went wrong talking to YouTube. Try again.');
@@ -497,6 +502,36 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     if (!channel || !mine(req, channel)) throw new Friendly('Couldn\'t find that YouTube account.', 404);
     return channel;
   }
+
+  // Picking what to share is only for the person whose YouTube it is, not even the
+  // admin, since the list shows videos they've chosen to keep to themselves.
+  async function ownChannel(req) {
+    const channel = await findChannel(req);
+    if (channel.user_id !== req.user.id) throw new Friendly('Couldn\'t find that YouTube account.', 404);
+    return channel;
+  }
+
+  app.get('/api/channels/:id', async (req, res) => {
+    const { id, title, auto_share: autoShare, last_sync: lastSync, last_error: lastError } = await ownChannel(req);
+    const videos = await db.all(
+      `SELECT id, youtube_id, title, duration, posted_at, NOT removed AS shared FROM videos
+       WHERE channel_id = $1 AND NOT hidden ORDER BY posted_at DESC, id DESC`, [id]);
+    res.json({ channel: { id, title, autoShare, lastSync, lastError }, videos });
+  });
+
+  app.put('/api/channels/:id/auto', async (req, res) => {
+    const channel = await ownChannel(req);
+    await db.one('UPDATE channels SET auto_share = $2 WHERE id = $1', [channel.id, req.body.on === true]);
+    res.json({});
+  });
+
+  app.put('/api/channels/:id/videos', async (req, res) => {
+    const channel = await ownChannel(req);
+    const ids = Array.isArray(req.body.ids) ? req.body.ids.map(intParam) : [];
+    await db.one('UPDATE videos SET removed = $3 WHERE channel_id = $1 AND id = ANY($2::int[])',
+      [channel.id, ids, req.body.shared !== true]);
+    res.json({});
+  });
 
   app.post('/api/channels/:id/sync', async (req, res) => {
     const problem = await youtube.sync(await findChannel(req));

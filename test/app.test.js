@@ -174,8 +174,19 @@ test('linked account shares unlisted videos and keeps up with YouTube', async ()
     ytVideo('unlisted001', 'Fishing trip'), ytVideo('private0001', 'Secret', 'private'), ytVideo('public00001', 'Open', 'public'),
     ...Array.from({ length: 60 }, (_, i) => ytVideo(`filler${String(i).padStart(5, '0')}`, `Filler ${i}`)),
   ];
-  assert.match(await linkYouTube(dad), /youtube=ok$/);
-  assert.equal((await dad(`/api/people/${dad.id}`)).data.person.videos, 61);
+  const landed = await linkYouTube(dad);
+  assert.match(landed, /^\/channel\/\d+\?linked=1$/);
+  // Nothing is shared until Dad says so.
+  const count = async () => (await dad(`/api/people/${dad.id}`)).data.person.videos;
+  assert.equal(await count(), 0);
+  const route = `/api/channels/${/\d+/.exec(landed)[0]}`;
+  const all = (await dad(route)).data;
+  assert.equal(all.channel.autoShare, false);
+  assert.equal(all.videos.length, 61);
+  assert.ok(all.videos.every((v) => !v.shared));
+  await dad.put(`${route}/videos`, { ids: all.videos.map((v) => v.id), shared: true });
+  await dad.put(`${route}/auto`, { on: true });
+  assert.equal(await count(), 61);
   const find = async (q) => (await dad(`/api/search?q=${q}`)).data.videos;
   assert.equal((await find('secret')).length, 0);
   assert.equal((await find('open')).length, 0);
@@ -220,6 +231,49 @@ test('linked account shares unlisted videos and keeps up with YouTube', async ()
   assert.match(decodeURIComponent(await linkYouTube(kid)), /already linked to someone else/);
   assert.equal((await dad.del(`/api/channels/${channel.id}`)).status, 200);
   assert.equal((await find('fishing')).length, 1);
+});
+
+test('picking which videos to share', async () => {
+  const mom = await join('mom');
+  yt.videos = [ytVideo('pick0000001', 'Birthday'), ytVideo('pick0000002', 'Surprise plans')];
+  const route = `/api/channels/${/\d+/.exec(await linkYouTube(mom))[0]}`;
+  const list = async () => Object.fromEntries((await mom(route)).data.videos.map((v) => [v.title, v]));
+  const start = await list();
+  await mom.put(`${route}/videos`, { ids: [start.Birthday.id], shared: true });
+
+  const kid = await join('peeker');
+  const boss = await admin();
+  const titles = async (c) => (await c('/api/search?q=mom')).data.videos.map((v) => v.title);
+  assert.deepEqual(await titles(kid), ['Birthday']);
+  assert.equal((await kid(`/api/videos/${start['Surprise plans'].id}`)).status, 404);
+  // Only Mom can see or change her list.
+  for (const c of [kid, boss]) {
+    assert.equal((await c(route)).status, 404);
+    assert.equal((await c.put(`${route}/auto`, { on: true })).status, 404);
+    assert.equal((await c.put(`${route}/videos`, { ids: [start['Surprise plans'].id], shared: true })).status, 404);
+  }
+
+  // With automatic sharing off new videos wait, and her picks survive a sync.
+  yt.videos.push(ytVideo('pick0000003', 'Waits'));
+  await mom.post(`${route}/sync`);
+  assert.deepEqual(await titles(kid), ['Birthday']);
+  await mom.put(`${route}/auto`, { on: true });
+  yt.videos.push(ytVideo('pick0000004', 'Right away'));
+  await mom.post(`${route}/sync`);
+  assert.deepEqual((await titles(kid)).sort(), ['Birthday', 'Right away']);
+  const [mine] = (await mom('/api/me')).data.channels;
+  assert.deepEqual([mine.shared, mine.total, mine.auto_share], [2, 4, true]);
+
+  // Ids from somebody else's channel are ignored.
+  yt.videos.push(ytVideo('kidsvideo01', 'Kid clip'));
+  const other = await kid.post('/api/videos', { url: 'kidsvideo01', title: 'Kid clip' });
+  yt.videos.pop();
+  await mom.put(`${route}/videos`, { ids: [other.data.id], shared: false });
+  assert.equal((await kid(`/api/videos/${other.data.id}`)).status, 200);
+
+  // Unlinking forgets what was never shared.
+  await mom.del(route);
+  assert.equal((await db.all("SELECT 1 FROM videos WHERE youtube_id LIKE 'pick%'")).length, 2);
 });
 
 test('linking checks that the same person started it', async () => {

@@ -1,6 +1,6 @@
 # Treasure Chest
 
-A private video feed for the family. Link a YouTube account and its unlisted videos show up here on their own, including ones uploaded later. Family can also post any YouTube link, comment, save videos, and search for videos or people. Everything plays right on the site.
+A private video feed for the family. Link a YouTube account and pick which of its unlisted videos to share, or have new ones show up on their own. Family can also post any YouTube link, comment, save videos, and search for videos or people. Everything plays right on the site.
 
 ## Putting it on Render
 
@@ -44,7 +44,7 @@ Use your own address in place of `YOUR-SITE.onrender.com`.
 
 ### 5. Link YouTube
 
-The channel's owner makes an account on the site, clicks their circle in the top corner, and presses **Link my YouTube**. Google will warn that it hasn't checked the app. Press **Advanced**, then continue. Leave the YouTube box ticked.
+The channel's owner makes an account on the site, clicks their circle in the top corner, and presses **Link my YouTube**. Google will warn that it hasn't checked the app. Press **Advanced**, then continue. Leave the YouTube box ticked. The next page is where they pick which videos to share and whether new ones get shared automatically. Nothing is shared until they choose.
 
 ## Good to know
 
