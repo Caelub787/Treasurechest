@@ -106,6 +106,7 @@ function crop(kind, picture) {
   dialog.querySelector('button[type=button]').onclick = () => dialog.close();
   return new Promise((resolve, reject) => {
     dialog.onclose = () => {
+      if (dialog.open) return;
       picture.close();
       if (dialog.returnValue !== 'yes') {
         resolve(null);

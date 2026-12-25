@@ -85,6 +85,38 @@ CREATE TABLE IF NOT EXISTS views (
   user_id int REFERENCES users(id) ON DELETE CASCADE,
   PRIMARY KEY (video_id, user_id)
 );
+ALTER TABLE likes ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE views ADD COLUMN IF NOT EXISTS viewed_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE views ADD COLUMN IF NOT EXISTS position int NOT NULL DEFAULT 0;
+-- When the family first got to see it, which can be long after it went on YouTube.
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS shared_at timestamptz;
+UPDATE videos SET shared_at = posted_at WHERE shared_at IS NULL;
+ALTER TABLE videos ALTER COLUMN shared_at SET DEFAULT now();
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_id int REFERENCES comments(id) ON DELETE CASCADE;
+CREATE TABLE IF NOT EXISTS comment_likes (
+  comment_id int REFERENCES comments(id) ON DELETE CASCADE,
+  user_id int REFERENCES users(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (comment_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS playlists (
+  id serial PRIMARY KEY,
+  user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  shared boolean NOT NULL DEFAULT true,
+  open boolean NOT NULL DEFAULT false, -- anybody in the family can add to it
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS playlist_videos (
+  playlist_id int REFERENCES playlists(id) ON DELETE CASCADE,
+  video_id int REFERENCES videos(id) ON DELETE CASCADE,
+  added_by int REFERENCES users(id) ON DELETE SET NULL,
+  position int NOT NULL,
+  PRIMARY KEY (playlist_id, video_id)
+);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS notified_at timestamptz NOT NULL DEFAULT now();
 `;
 
 // Real Postgres when there's a DATABASE_URL. Otherwise an embedded one, so the

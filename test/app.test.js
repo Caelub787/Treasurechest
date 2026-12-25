@@ -356,6 +356,84 @@ test('profile photos', async () => {
   assert.equal((await get()).status, 404);
 });
 
+test('playlists', async () => {
+  const a = await join('pam');
+  const b = await join('ben');
+  const add = async (n) => (await a.post('/api/videos', { url: `listvideo0${n}`, title: `Clip ${n}` })).data.id;
+  const [one, two, three] = [await add(1), await add(2), await add(3)];
+  const { id } = (await a.post('/api/playlists', { name: 'Trips', video: one })).data;
+  const path = `/api/playlists/${id}`;
+  const order = async (c = a) => (await c(path)).data.videos.map((v) => v.id);
+  for (const video of [two, three, two]) await a.put(`${path}/videos`, { video, on: true });
+  assert.deepEqual(await order(b), [one, two, three]);
+  await a.put(`${path}/order`, { ids: [three, one, two] });
+  assert.deepEqual(await order(), [three, one, two]);
+
+  // Ben can look, but not touch until Pam opens it up.
+  const bens = (await b.post('/api/videos', { url: 'bensvideo01', title: 'Ben clip' })).data.id;
+  assert.equal((await b.put(`${path}/videos`, { video: bens, on: true })).status, 403);
+  assert.equal((await b.put(`${path}/order`, { ids: [] })).status, 403);
+  assert.equal((await b.del(path)).status, 403);
+  await a(path, { method: 'PATCH', body: { name: 'Trips', open: '1' } });
+  assert.equal((await b.put(`${path}/videos`, { video: bens, on: true })).status, 200);
+  assert.equal((await b.put(`${path}/videos`, { video: one, on: false })).status, 403);
+  assert.deepEqual(await order(), [three, one, two, bens]);
+  assert.equal((await b.put(`${path}/videos`, { video: bens, on: false })).status, 200);
+  assert.equal((await b(`/api/playlists?video=${one}`)).data.playlists.find((p) => p.id === id).has, true);
+  assert.equal((await b('/api/search?q=trips')).data.playlists.length, 1);
+
+  // Private ones are invisible to everybody else, the admin included.
+  await a(path, { method: 'PATCH', body: { name: 'Trips', hidden: '1' } });
+  const boss = await admin();
+  for (const c of [b, boss]) {
+    assert.equal((await c(path)).status, 404);
+    assert.equal((await c('/api/search?q=trips')).data.playlists.length, 0);
+    assert.equal((await c(`/api/playlists?user=${a.id}`)).data.playlists.length, 0);
+  }
+  assert.equal((await a.del(path)).status, 200);
+  assert.equal((await a(`/api/videos/${one}`)).status, 200);
+});
+
+test('replies, comment hearts, progress and what\'s new', async () => {
+  const a = await join('gus');
+  const b = await join('liz');
+  const { id } = (await a.post('/api/videos', { url: 'talkvideo01', title: 'Talk' })).data;
+  const count = async (c) => (await c('/api/notices/count')).data.count;
+  const kinds = async (c) => (await c('/api/notices')).data.notices.filter((n) => n.title === 'Talk').map((n) => n.kind).sort();
+  const start = await count(a);
+
+  await b.post(`/api/videos/${id}/comments`, { body: 'Look at 0:10' });
+  const comments = async () => (await a(`/api/videos/${id}`)).data.comments;
+  const [first] = await comments();
+  await a.post(`/api/videos/${id}/comments`, { body: 'Thanks', parent: first.id });
+  await b.post(`/api/videos/${id}/comments`, { body: 'Sure', parent: (await comments())[1].id });
+  assert.deepEqual((await comments()).map((c) => c.parent_id), [null, first.id, first.id]);
+  await a.put(`/api/comments/${first.id}/like`, { on: true });
+  await b.put(`/api/videos/${id}/like`, { on: true });
+  assert.deepEqual([(await comments())[0].hearts, (await comments())[0].hearted], [1, true]);
+  assert.equal((await b.post(`/api/videos/${id}/comments`, { body: 'x', parent: 999999 })).status, 404);
+
+  assert.equal(await count(a), start + 3);
+  assert.deepEqual(await kinds(a), ['comment', 'comment', 'love']);
+  assert.deepEqual(await kinds(b), ['heart', 'reply', 'video']);
+  await a.post('/api/notices/seen');
+  assert.equal(await count(a), 0);
+
+  const page = async () => (await b(`/api/videos/${id}`)).data.video;
+  assert.deepEqual((await page()).watchedBy.map((u) => u.name).sort(), ['gus', 'liz']);
+  const progress = (at) => b.put(`/api/videos/${id}/progress`, { at, length: 100 });
+  await progress(42.7);
+  assert.equal((await page()).position, 42);
+  assert.equal((await page()).duration, 100);
+  assert.deepEqual((await b('/api/videos?show=continue')).data.videos.map((v) => v.id), [id]);
+  await progress(99);
+  assert.equal((await b('/api/videos?show=continue')).data.videos.length, 0);
+  assert.equal((await b.put(`/api/videos/${id}/progress`, { at: 'x', length: 0 })).status, 400);
+  assert.equal((await b('/api/videos?show=history')).data.videos[0].id, id);
+  assert.equal((await b('/api/videos?show=loved')).data.videos[0].id, id);
+  assert.ok((await b('/api/videos?show=new')).data.videos.every((v) => v.id !== id));
+});
+
 test('only the admin gets the admin side', async () => {
   const c = await join('nosy');
   for (const [path, method] of [['', 'GET'], [`/users/${c.id}/password`, 'GET'], ['/family', 'PUT'], ['/banned', 'PUT'], [`/users/${c.id}`, 'DELETE']]) {

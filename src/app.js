@@ -4,6 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import { hashPassword, checkPassword, sha256, randomToken, sameText } from './secrets.js';
 import { Friendly, parseVideoId } from './youtube.js';
+import { addSocial } from './social.js';
 
 const PUBLIC = path.join(import.meta.dirname, '..', 'public');
 const COLORS = ['#c8432f', '#c77700', '#4d7c2b', '#0d7a72', '#2b64a8', '#7a4a9e', '#a63d6b', '#6b4a35'];
@@ -331,16 +332,19 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
 
   // Videos
 
-  const listVideos = (viewer, { where = 'true', params = [], limit = PAGE, offset = 0 } = {}) => db.all(
+  const listVideos = (viewer, {
+    where = 'true', params = [], order = 'v.posted_at DESC, v.id DESC', limit = PAGE, offset = 0,
+  } = {}) => db.all(
     `SELECT v.id, v.youtube_id, v.title, v.description, v.duration, v.thumb, v.posted_at, v.source, v.user_id,
        u.name AS user_name, u.color AS user_color, u.avatar AS user_avatar,
        (SELECT count(*)::int FROM likes WHERE video_id = v.id) AS likes,
        (SELECT count(*)::int FROM comments WHERE video_id = v.id) AS comments,
-       (v.posted_at > now() - interval '14 days' AND v.user_id <> $1
+       (SELECT position::real / nullif(v.duration, 0) FROM views WHERE video_id = v.id AND user_id = $1) AS progress,
+       (v.shared_at > now() - interval '14 days' AND v.user_id <> $1
          AND NOT EXISTS (SELECT 1 FROM views WHERE video_id = v.id AND user_id = $1)) AS fresh
      FROM videos v JOIN users u ON u.id = v.user_id
      WHERE NOT v.hidden AND NOT v.removed AND ${where}
-     ORDER BY v.posted_at DESC, v.id DESC LIMIT ${Number(limit)} OFFSET ${Number(offset)}`,
+     ORDER BY ${order} LIMIT ${Number(limit)} OFFSET ${Number(offset)}`,
     [viewer.id, ...params],
   );
 
@@ -355,19 +359,29 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     const offset = intParam(req.query.offset ?? 0);
     // On Render's free plan the site naps when nobody's on it, so opening the feed
     // is what kicks off a check for new videos. Don't hold the page up for long.
-    if (!offset) {
+    const { user, saved, show } = req.query;
+    if (!offset && !user && !saved && !show) {
       const check = youtube.syncStale(5).catch((err) => console.error('Sync check failed:', err.message));
       await Promise.race([check, wait(2500)]);
     }
     let where;
     let params;
-    if (req.query.user) {
+    let order;
+    if (user) {
       where = 'v.user_id = $2';
-      params = [intParam(req.query.user)];
-    } else if (req.query.saved) {
+      params = [intParam(user)];
+    } else if (saved) {
       where = 'EXISTS (SELECT 1 FROM saves WHERE video_id = v.id AND user_id = $1)';
+    } else if (show === 'new') {
+      where = 'v.user_id <> $1 AND NOT EXISTS (SELECT 1 FROM views WHERE video_id = v.id AND user_id = $1)';
+    } else if (show === 'loved') {
+      where = 'EXISTS (SELECT 1 FROM likes WHERE video_id = v.id)';
+      order = 'likes DESC, v.posted_at DESC, v.id DESC';
+    } else if (show === 'history' || show === 'continue') {
+      where = `EXISTS (SELECT 1 FROM views WHERE video_id = v.id AND user_id = $1${show === 'continue' ? ' AND position > 0' : ''})`;
+      order = '(SELECT viewed_at FROM views WHERE video_id = v.id AND user_id = $1) DESC, v.id DESC';
     }
-    const rows = await listVideos(req.user, { where, params, limit: PAGE + 1, offset });
+    const rows = await listVideos(req.user, { where, params, order, limit: PAGE + 1, offset });
     res.json({ videos: rows.slice(0, PAGE), more: rows.length > PAGE });
   });
 
@@ -380,21 +394,27 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
 
   app.get('/api/videos/:id', async (req, res) => {
     const video = await findVideo(req);
-    await db.one('INSERT INTO views VALUES ($1, $2) ON CONFLICT DO NOTHING', [video.id, req.user.id]);
-    const people = (table) => db.all(
-      `SELECT u.id, u.name FROM ${table} t JOIN users u ON u.id = t.user_id WHERE t.video_id = $1 ORDER BY u.name`,
+    const { position } = await db.one(
+      `INSERT INTO views (video_id, user_id) VALUES ($1, $2)
+       ON CONFLICT (video_id, user_id) DO UPDATE SET viewed_at = now() RETURNING position`, [video.id, req.user.id]);
+    const people = (table, time) => db.all(
+      `SELECT u.id, u.name, u.color, u.avatar, t.${time} AS at FROM ${table} t JOIN users u ON u.id = t.user_id
+       WHERE t.video_id = $1 ORDER BY t.${time} DESC`,
       [video.id]);
     const [likedBy, watchedBy, saved, comments, next] = await Promise.all([
-      people('likes'),
-      people('views'),
+      people('likes', 'created_at'),
+      people('views', 'viewed_at'),
       db.one('SELECT 1 FROM saves WHERE video_id = $1 AND user_id = $2', [video.id, req.user.id]),
       db.all(
-        `SELECT c.id, c.body, c.created_at, c.user_id, u.name AS user_name, u.color AS user_color, u.avatar AS user_avatar
-         FROM comments c JOIN users u ON u.id = c.user_id WHERE c.video_id = $1 ORDER BY c.id`, [video.id]),
+        `SELECT c.id, c.parent_id, c.body, c.created_at, c.user_id,
+           (SELECT count(*)::int FROM comment_likes WHERE comment_id = c.id) AS hearts,
+           EXISTS (SELECT 1 FROM comment_likes WHERE comment_id = c.id AND user_id = $2) AS hearted,
+           u.name AS user_name, u.color AS user_color, u.avatar AS user_avatar
+         FROM comments c JOIN users u ON u.id = c.user_id WHERE c.video_id = $1 ORDER BY c.id`, [video.id, req.user.id]),
       listVideos(req.user, { where: 'v.id <> $2', params: [video.id], limit: 8 }),
     ]);
     res.json({
-      video: { ...video, likedBy, watchedBy, saved: Boolean(saved), canEdit: mine(req, video) },
+      video: { ...video, likedBy, watchedBy, position, saved: Boolean(saved), canEdit: mine(req, video) },
       comments: comments.map((c) => ({ ...c, canDelete: mine(req, c) })),
       next,
     });
@@ -423,7 +443,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     const description = text(req.body.description, 'The description', 5000, { required: false });
     const { old, info } = await checkLink(req);
     if (old?.removed) {
-      await db.one('UPDATE videos SET removed = false, hidden = false WHERE id = $1', [old.id]);
+      await db.one('UPDATE videos SET removed = false, hidden = false, shared_at = now() WHERE id = $1', [old.id]);
       return res.json({ id: old.id });
     }
     const row = await db.one(
@@ -431,7 +451,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
        VALUES ($1, $2, 'link', $3, $4, $5, $6)
        ON CONFLICT (youtube_id) DO UPDATE SET user_id = excluded.user_id, source = 'link', channel_id = NULL,
          title = excluded.title, description = excluded.description, duration = excluded.duration,
-         thumb = excluded.thumb, posted_at = now(), hidden = false
+         thumb = excluded.thumb, posted_at = now(), shared_at = now(), hidden = false
          WHERE videos.hidden
        RETURNING id`,
       [info.youtubeId, req.user.id, title, description, info.duration, info.thumb],
@@ -472,8 +492,39 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
 
   app.post('/api/videos/:id/comments', async (req, res) => {
     const video = await findVideo(req);
-    await db.one('INSERT INTO comments (video_id, user_id, body) VALUES ($1, $2, $3)',
-      [video.id, req.user.id, text(req.body.body, 'Your comment', 2000)]);
+    const body = text(req.body.body, 'Your comment', 2000);
+    let parent = null;
+    if (req.body.parent) {
+      const found = await db.one('SELECT id, parent_id FROM comments WHERE id = $1 AND video_id = $2',
+        [intParam(req.body.parent), video.id]);
+      if (!found) throw new Friendly('The comment you\'re replying to is gone.', 404);
+      parent = found.parent_id ?? found.id; // Replies only go one level deep.
+    }
+    await db.one('INSERT INTO comments (video_id, user_id, body, parent_id) VALUES ($1, $2, $3, $4)',
+      [video.id, req.user.id, body, parent]);
+    res.json({});
+  });
+
+  app.put('/api/comments/:id/like', async (req, res) => {
+    const comment = await db.one('SELECT * FROM comments WHERE id = $1', [intParam(req.params.id)]);
+    if (!comment) throw new Friendly('That comment is gone.', 404);
+    await findVideo({ user: req.user, params: { id: comment.video_id } });
+    await db.one(req.body.on
+      ? 'INSERT INTO comment_likes (comment_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING'
+      : 'DELETE FROM comment_likes WHERE comment_id = $1 AND user_id = $2', [comment.id, req.user.id]);
+    res.json({});
+  });
+
+  // Remembers how far in somebody is. Barely started or basically done both count as zero.
+  app.put('/api/videos/:id/progress', async (req, res) => {
+    const video = await findVideo(req);
+    const at = Math.floor(Number(req.body.at));
+    const length = Math.floor(Number(req.body.length));
+    if (!(at >= 0 && length > 0 && length < 1e6)) throw new Friendly('That doesn\'t look right.');
+    await db.one('UPDATE views SET position = $3 WHERE video_id = $1 AND user_id = $2',
+      [video.id, req.user.id, at < 15 || at > length * 0.95 ? 0 : at]);
+    // Videos posted by link don't always come with a length.
+    if (!video.duration) await db.one('UPDATE videos SET duration = $2 WHERE id = $1 AND duration IS NULL', [video.id, length]);
     res.json({});
   });
 
@@ -484,6 +535,8 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     await db.one('DELETE FROM comments WHERE id = $1', [comment.id]);
     res.json({});
   });
+
+  const { listPlaylists } = addSocial(app, { db, listVideos, findVideo, mine, intParam, text });
 
   // People and search
 
@@ -504,14 +557,15 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
   app.get('/api/search', async (req, res) => {
     const words = String(req.query.q ?? '').trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 8)
       .map((w) => `%${w.replace(/[\\%_]/g, '\\$&')}%`);
-    if (!words.length) return res.json({ videos: [], people: [] });
+    if (!words.length) return res.json({ videos: [], people: [], playlists: [] });
     const every = (sql, start) => words.map((_, i) => `(${sql.replaceAll('?', `$${i + start}`)})`).join(' AND ');
-    const [videos, people] = await Promise.all([
+    const [videos, people, playlists] = await Promise.all([
       listVideos(req.user, {
         where: every('v.title ILIKE ? OR v.description ILIKE ? OR u.name ILIKE ?', 2), params: words, limit: 60 }),
       listPeople(every('u.name ILIKE ?', 1), words),
+      listPlaylists(req.user, every('p.name ILIKE ? OR p.description ILIKE ?', 2), words),
     ]);
-    res.json({ videos, people });
+    res.json({ videos, people, playlists });
   });
 
   // Linking YouTube
@@ -571,7 +625,8 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
   app.put('/api/channels/:id/videos', async (req, res) => {
     const channel = await ownChannel(req);
     const ids = Array.isArray(req.body.ids) ? req.body.ids.map(intParam) : [];
-    await db.one('UPDATE videos SET removed = $3 WHERE channel_id = $1 AND id = ANY($2::int[])',
+    await db.one(`UPDATE videos SET removed = $3, shared_at = CASE WHEN removed AND NOT $3 THEN now() ELSE shared_at END
+       WHERE channel_id = $1 AND id = ANY($2::int[])`,
       [channel.id, ids, req.body.shared !== true]);
     res.json({});
   });

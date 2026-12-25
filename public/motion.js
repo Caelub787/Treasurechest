@@ -54,7 +54,7 @@ export async function swapPage(put, { from, to, page, how }) {
     return;
   }
   const find = (id, root) => (clicked && how === 'go' && root.contains(clicked) && clicked.closest('a').pathname === `/watch/${id}`
-    ? clicked : root.querySelector(`a[href="/watch/${id}"] .thumb`));
+    ? clicked : root.querySelector(`a[href="/watch/${id}"] .thumb, a[href^="/watch/${id}?"] .thumb`));
   const opening = videoId(to);
   const closing = videoId(from);
   let before = opening ? find(opening, document) : closing && document.querySelector('.stage');

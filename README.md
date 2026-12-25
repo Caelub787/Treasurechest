@@ -1,6 +1,6 @@
 # Treasure Chest
 
-A private video feed for the family. Link a YouTube account and pick which of its videos to share, or have new ones show up on their own. Family can also post any YouTube link, comment, save videos, and search for videos or people. Everything plays right on the site.
+A private video feed for the family. Link a YouTube account and pick which of its videos to share, or have new ones show up on their own. Family can also post any YouTube link, like and comment, see who's watched, make playlists together, and search for videos, playlists or people. Everything plays right on the site.
 
 ## Putting it on Render
 
