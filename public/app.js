@@ -157,12 +157,18 @@ function shell() {
         </nav>
         <a class="btn gold post" href="/post">Post a video</a>
         <a class="bell" href="/notices" aria-label="What's new">${icons.bell}<b hidden></b></a>
-        <a class="me" href="/settings" aria-label="Your account"></a>
+        <button class="me" popovertarget="mine" aria-label="Your menu"></button>
+        <div id="mine" class="menu" popover></div>
       </div>
       <svg class="wave" viewBox="0 0 1300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0h1300v8q-25 14-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0z"/></svg>
     </header>
     <main id="main" tabindex="-1"></main>`;
   paintMe();
+  $('#mine').addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (button) attempt(button, signOut);
+    else if (event.target.closest('a')) $('#mine').hidePopover();
+  });
   $('.search').addEventListener('submit', (event) => {
     event.preventDefault();
     const q = event.target.q.value.trim();
@@ -170,7 +176,15 @@ function shell() {
   });
   return $('main');
 }
-const paintMe = () => { if ($('.me')) $('.me').innerHTML = face(me); };
+const paintMe = () => {
+  if (!$('.me')) return;
+  $('.me').innerHTML = face(me);
+  $('#mine').innerHTML = html`<a class="who" href="/person/${me.id}">${face(me)}<span><b>${me.name}</b><small>See your page</small></span></a>
+    <a href="/profile">${icons.pencil}Edit profile</a>
+    <a href="/settings">${icons.gear}Settings</a>
+    ${me.admin && html`<a href="/admin">${icons.key}Admin</a>`}
+    <button>${icons.leave}Sign out</button>`;
+};
 
 const thumb = (v, src = `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`) => html`
   <span class="thumb">
@@ -497,13 +511,19 @@ async function people(main) {
 async function person(main, id) {
   const [{ person: p }, { playlists }] = await Promise.all([api(`/people/${id}`), api(`/playlists?user=${id}`)]);
   document.title = p.name;
+  const own = p.id === me.id;
   main.innerHTML = html`${banner(p)}<header class="profile">
       ${face(p, 'huge')}
       <div><h1>${p.name}</h1>${p.bio && html`<p class="bio">${p.bio}</p>`}
       <p class="by"><span>${plural(p.videos, 'video')}</span><span>Joined ${month(p.created_at)}</span></p></div>
-      ${p.id === me.id && html`<a class="btn plain" href="/settings">Edit profile</a>`}
+      ${own && html`<div class="row mine"><a class="btn plain" href="/profile">Edit profile</a>
+        <a class="btn plain" href="/settings" aria-label="Settings">${icons.gear}<span>Settings</span></a>
+        <button class="btn plain" id="out" aria-label="Sign out">${icons.leave}<span>Sign out</span></button></div>`}
     </header>${playlists.length > 0 && html`<h2 class="month">Playlists</h2><div class="shelf">${playlists.map(playlistCard)}</div>`}<div class="list"></div>`;
-  await videoList($('.list', main), `user=${p.id}`, empty('No videos yet', `${p.name} hasn't posted anything.`));
+  if (own) $('#out', main).onclick = (event) => attempt(event.currentTarget, signOut);
+  await videoList($('.list', main), `user=${p.id}`, own
+    ? empty('No videos yet', 'Videos you share show up here.', html`<div class="row"><a class="btn gold" href="/post">Post a video</a><a class="btn plain" href="/settings">Link YouTube</a></div>`)
+    : empty('No videos yet', `${p.name} hasn't posted anything.`));
 }
 
 async function search(main, _, params) {
@@ -686,7 +706,7 @@ async function watch(main, id, params) {
       const sure = await ask({
         title: 'Remove this video?', yes: 'Remove it', danger: true,
         note: v.source === 'sync'
-          ? 'It comes off this site for everybody but stays on YouTube. Its owner can share it again from their account page.'
+          ? 'It comes off this site for everybody but stays on YouTube. Its owner can share it again from their settings.'
           : 'It comes off this site for everybody. It stays on YouTube.',
       });
       if (!sure) return;
@@ -827,15 +847,31 @@ function welcome(main) {
   profileForm($('#profile', main), { save: 'Looks good', done: () => go('/', true) });
 }
 
+async function signOut() {
+  await api('/logout', { method: 'POST' });
+  me = null;
+  go('/login');
+}
+
+function editProfile(main) {
+  document.title = 'Edit profile';
+  main.innerHTML = html`<div class="narrow"><h1 class="title">Edit profile</h1><form class="sheet" id="profile"></form></div>`;
+  profileForm($('#profile', main), {
+    save: 'Save profile',
+    done() {
+      toast('Profile saved');
+      go(`/person/${me.id}`, true);
+    },
+  });
+}
+
 async function settings(main, _, params) {
-  document.title = 'Your account';
+  document.title = 'Settings';
   me = await api('/me');
   paintMe();
   const result = params.get('youtube');
-  main.innerHTML = html`<div class="narrow"><div class="row spread"><h1 class="title">Your account</h1>
+  main.innerHTML = html`<div class="narrow"><div class="row spread"><h1 class="title">Settings</h1>
       <button class="btn plain" id="out">Sign out</button></div>
-    <div class="settings-list ${result ? 'youtube-first' : ''}">
-    <form class="sheet" id="profile"></form>
     <section class="sheet" id="youtube">
       <h2>YouTube</h2>
       ${result && result !== 'off' && html`<p class="problem">${result}</p>`}
@@ -854,20 +890,15 @@ async function settings(main, _, params) {
         <small>The site admin can see this one, so don't use it anywhere else.</small></label>
       <p class="problem" role="alert"></p>
       <button class="btn gold">Change password</button>
-    </form></div></div>`;
+    </form></div>`;
   installBox($('#install', main));
   channelButtons(main);
-  profileForm($('#profile', main), { save: 'Save profile', done: () => toast('Profile saved') });
   onForm($('#password', main), async (values) => {
     await api('/me/password', { method: 'POST', body: values });
     $('#password', main).reset();
     toast('Password changed');
   });
-  $('#out', main).onclick = (event) => attempt(event.target, async () => {
-    await api('/logout', { method: 'POST' });
-    me = null;
-    go('/login');
-  });
+  $('#out', main).onclick = (event) => attempt(event.currentTarget, signOut);
 }
 
 const channelRow = (c) => html`<div class="line"><div><b>${c.title}</b>${c.user_name && html` <span class="quiet">(${c.user_name})</span>`}<br>
@@ -1031,7 +1062,7 @@ async function admin(main) {
     </section>
     <section class="sheet"><h2>Linked YouTube accounts</h2>
       ${data.channels.map(channelRow)}
-      ${!data.channels.length && html`<p class="quiet">Nobody has linked one yet. Each person links their own from their account page.</p>`}
+      ${!data.channels.length && html`<p class="quiet">Nobody has linked one yet. Each person links their own in their settings.</p>`}
     </section>`;
   channelButtons(main);
   onForm($('#family', main), async (values) => {
@@ -1095,7 +1126,7 @@ async function admin(main) {
 const routes = [
   [/^\/$/, home], [/^\/watch\/(\d+)$/, watch], [/^\/people$/, people], [/^\/person\/(\d+)$/, person],
   [/^\/search$/, search], [/^\/saved$/, saved], [/^\/library$/, library],
-  [/^\/history$/, watched], [/^\/playlist\/(\d+)$/, playlist], [/^\/notices$/, notices], [/^\/post$/, post], [/^\/settings$/, settings], [/^\/welcome$/, welcome], [/^\/channel\/(\d+)$/, channel], [/^\/admin$/, admin],
+  [/^\/history$/, watched], [/^\/playlist\/(\d+)$/, playlist], [/^\/notices$/, notices], [/^\/post$/, post], [/^\/settings$/, settings], [/^\/profile$/, editProfile], [/^\/welcome$/, welcome], [/^\/channel\/(\d+)$/, channel], [/^\/admin$/, admin],
 ];
 
 let turn = 0;
@@ -1167,7 +1198,9 @@ const refresh = () => route('refresh');
 
 const TABS = { saved: '/library', history: '/library', playlist: '/library', person: '/people' };
 function markTab(pathname) {
-  const tab = TABS[pathname.split('/')[1]] ?? pathname;
+  const own = ['/settings', '/profile', `/person/${me.id}`].includes(pathname);
+  const tab = own ? '' : TABS[pathname.split('/')[1]] ?? pathname;
+  $('.me')?.classList.toggle('here', own);
   document.querySelectorAll('.top nav a').forEach((a) => {
     if (a.getAttribute('href') === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');

@@ -56,7 +56,13 @@ nav .icon, nav .tab-post { display: none; }
 nav a::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 3px; background: var(--gold); transform: scaleX(0); transition: transform .3s var(--spring); }
 nav a:hover::after { transform: scaleX(.5); }
 nav a[aria-current]::after { transform: none; }
-.me { text-decoration: none; }
+.me { border: 0; padding: 0; background: none; cursor: pointer; }
+.menu { position: fixed; inset: 74px max(16px, calc(50vw - 640px)) auto auto; margin: 0; width: 250px; padding: 8px; border: 0; border-radius: 12px; background: #fff; color: var(--ink); box-shadow: 0 12px 36px #06181e55; animation: appear .15s; }
+.menu > * { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.menu > :hover, .menu > :focus-visible { background: #dcebeb; }
+.menu .icon { width: 22px; height: 22px; flex: none; }
+.menu .who span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.menu:not(:popover-open) { display: none; }
 
 /* Bits used everywhere */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 8px; padding: 10px 18px; font-weight: 700; line-height: 1.3; text-decoration: none; cursor: pointer; white-space: nowrap; }
@@ -139,14 +145,14 @@ nav a[aria-current]::after { transform: none; }
 .look { margin-bottom: 20px; }
 .look .face { display: grid; margin: -56px 0 12px 16px; border-color: #fff; }
 .intro { margin-bottom: 20px; }
-.settings-list { display: flex; flex-direction: column; }
-.youtube-first #youtube { order: -1; }
 .crop canvas { display: block; width: 100%; max-width: 320px; margin: 0 auto 18px; touch-action: none; cursor: grab; border-radius: 8px; }
 .crop canvas:active { cursor: grabbing; }
 .crop canvas.avatar { border-radius: 50%; }
 .crop canvas.banner { max-width: none; aspect-ratio: auto; }
 .crop input[type=range] { padding: 0; border: 0; accent-color: var(--sea); }
 .profile > div { flex: 1; min-width: 0; }
+.profile > .mine { flex: none; }
+.me.here .face { box-shadow: 0 0 0 3px var(--gold); }
 .profile h1 { font-size: 42px; overflow-wrap: anywhere; }
 .bio { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
 
@@ -377,6 +383,10 @@ dialog p { margin-bottom: 18px; }
   .profile { flex-wrap: wrap; gap: 8px 16px; margin-top: -42px; padding: 0 8px; }
   .profile > div { flex-basis: 100%; }
   .profile > :not(.face) { margin-top: 0; }
+  .profile > div:not(.mine) { order: 1; }
+  .profile > .mine { flex-basis: auto; margin: 50px 0 0 auto; gap: 6px; }
+  .mine span { display: none; }
+  .mine .btn { padding-inline: 12px; }
   .look .face { margin-top: -44px; }
   .face.huge { width: 80px; height: 80px; font-size: 40px; }
   .profile h1 { font-size: 32px; }
