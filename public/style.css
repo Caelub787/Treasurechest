@@ -76,6 +76,8 @@ nav a[aria-current]::after { transform: none; }
 .spread { justify-content: space-between; }
 .end { justify-content: flex-end; }
 .face { display: inline-grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; color: #fff; font: 21px/1 var(--display); flex: none; }
+.face { position: relative; overflow: hidden; }
+.face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .face.large { width: 84px; height: 84px; font-size: 40px; }
 .face.huge { width: 116px; height: 116px; font-size: 58px; }
 .page { max-width: 1320px; margin: 0 auto; padding: 0 28px 80px; }
@@ -129,7 +131,21 @@ nav a[aria-current]::after { transform: none; }
 .person:hover .face { transform: translateY(-6px) rotate(-8deg); }
 .person:active .face { transform: scale(.9); }
 .person > span:last-child { color: var(--soft); font-size: 15px; }
-.profile { display: flex; align-items: center; gap: 24px; }
+.banner { aspect-ratio: 16 / 5; width: 100%; border-radius: 10px; overflow: hidden; background: var(--tint); }
+.banner img, .banner svg { display: block; width: 100%; height: 100%; object-fit: cover; }
+.profile { display: flex; align-items: flex-start; gap: 24px; margin-top: -46px; padding: 0 24px; }
+.profile .face, .look .face { border: 5px solid var(--foam); box-sizing: content-box; }
+.profile > :not(.face) { margin-top: 58px; }
+.look { margin-bottom: 20px; }
+.look .face { display: grid; margin: -56px 0 12px 16px; border-color: #fff; }
+.intro { margin-bottom: 20px; }
+.settings-list { display: flex; flex-direction: column; }
+.youtube-first #youtube { order: -1; }
+.crop canvas { display: block; width: 100%; max-width: 320px; margin: 0 auto 18px; touch-action: none; cursor: grab; border-radius: 8px; }
+.crop canvas:active { cursor: grabbing; }
+.crop canvas.avatar { border-radius: 50%; }
+.crop canvas.banner { max-width: none; aspect-ratio: auto; }
+.crop input[type=range] { padding: 0; border: 0; accent-color: var(--sea); }
 .profile > div { flex: 1; min-width: 0; }
 .profile h1 { font-size: 42px; overflow-wrap: anywhere; }
 .bio { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
@@ -274,7 +290,10 @@ dialog p { margin-bottom: 18px; }
   .grid { grid-template-columns: minmax(0, 1fr); }
   .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }
   .person { width: auto; }
-  .profile { flex-wrap: wrap; gap: 16px; }
+  .profile { flex-wrap: wrap; gap: 8px 16px; margin-top: -42px; padding: 0 8px; }
+  .profile > div { flex-basis: 100%; }
+  .profile > :not(.face) { margin-top: 0; }
+  .look .face { margin-top: -44px; }
   .face.huge { width: 80px; height: 80px; font-size: 40px; }
   .profile h1 { font-size: 32px; }
   .stage { margin: -32px -16px 0; width: calc(100% + 32px); border-radius: 0; }

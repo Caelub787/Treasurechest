@@ -149,7 +149,8 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     if (req.method !== 'GET') {
       const origin = req.headers.origin;
       if (origin && URL.parse(origin)?.host !== req.headers.host) throw new Friendly('Not allowed.', 403);
-      if (!req.is('application/json')) throw new Friendly('Not allowed.', 415);
+      // Neither kind can be sent by a plain form on another website.
+      if (!req.is(['application/json', 'image/*'])) throw new Friendly('Not allowed.', 415);
     }
     const token = cookies(req).tc_session;
     if (token) {
@@ -194,6 +195,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
 
   const me = (user) => ({
     id: user.id, name: user.name, email: user.email, bio: user.bio, color: user.color,
+    avatar: user.avatar, banner: user.banner,
     admin: isAdmin(user), colors: COLORS,
   });
 
@@ -270,6 +272,46 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     res.json(me(user));
   });
 
+  const PHOTOS = ['avatar', 'banner'];
+  const photoKind = (req) => {
+    if (!PHOTOS.includes(req.params.kind)) throw new Friendly('Couldn\'t find that.', 404);
+    return req.params.kind;
+  };
+  // Goes by what's in the file, not by what the browser says it is.
+  const photoType = (data) => {
+    if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
+    if (data.subarray(0, 8).toString('latin1') === '\x89PNG\r\n\x1a\n') return 'image/png';
+    if (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+    throw new Friendly('That file isn\'t a picture this site can use. Try a JPG or PNG.');
+  };
+
+  app.put('/api/me/photo/:kind', express.raw({ type: 'image/*', limit: '2mb' }), async (req, res) => {
+    const kind = photoKind(req);
+    if (!Buffer.isBuffer(req.body)) throw new Friendly('That picture didn\'t come through. Try again.');
+    const type = photoType(req.body);
+    const user = await db.one(
+      `WITH saved AS (
+         INSERT INTO photos (user_id, kind, type, data) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (user_id, kind) DO UPDATE SET type = excluded.type, data = excluded.data)
+       UPDATE users SET ${kind} = $5 WHERE id = $1 RETURNING *`,
+      [req.user.id, kind, type, req.body, sha256(req.body).slice(0, 16)],
+    );
+    res.json(me(user));
+  });
+
+  app.delete('/api/me/photo/:kind', async (req, res) => {
+    const kind = photoKind(req);
+    await db.one('DELETE FROM photos WHERE user_id = $1 AND kind = $2', [req.user.id, kind]);
+    res.json(me(await db.one(`UPDATE users SET ${kind} = NULL WHERE id = $1 RETURNING *`, [req.user.id])));
+  });
+
+  app.get('/api/photos/:id/:kind', async (req, res) => {
+    const photo = await db.one('SELECT type, data FROM photos WHERE user_id = $1 AND kind = $2',
+      [intParam(req.params.id), photoKind(req)]);
+    if (!photo) throw new Friendly('Couldn\'t find that.', 404);
+    res.set('Cache-Control', 'private, max-age=31536000, immutable').type(photo.type).send(Buffer.from(photo.data));
+  });
+
   const setPassword = async (id, password) => db.one(
     'UPDATE users SET password_hash = $2, password_sealed = $3 WHERE id = $1',
     [id, await hashPassword(password), vault.seal(password)],
@@ -291,7 +333,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
 
   const listVideos = (viewer, { where = 'true', params = [], limit = PAGE, offset = 0 } = {}) => db.all(
     `SELECT v.id, v.youtube_id, v.title, v.description, v.duration, v.thumb, v.posted_at, v.source, v.user_id,
-       u.name AS user_name, u.color AS user_color,
+       u.name AS user_name, u.color AS user_color, u.avatar AS user_avatar,
        (SELECT count(*)::int FROM likes WHERE video_id = v.id) AS likes,
        (SELECT count(*)::int FROM comments WHERE video_id = v.id) AS comments,
        (v.posted_at > now() - interval '14 days' AND v.user_id <> $1
@@ -347,7 +389,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
       people('views'),
       db.one('SELECT 1 FROM saves WHERE video_id = $1 AND user_id = $2', [video.id, req.user.id]),
       db.all(
-        `SELECT c.id, c.body, c.created_at, c.user_id, u.name AS user_name, u.color AS user_color
+        `SELECT c.id, c.body, c.created_at, c.user_id, u.name AS user_name, u.color AS user_color, u.avatar AS user_avatar
          FROM comments c JOIN users u ON u.id = c.user_id WHERE c.video_id = $1 ORDER BY c.id`, [video.id]),
       listVideos(req.user, { where: 'v.id <> $2', params: [video.id], limit: 8 }),
     ]);
@@ -446,7 +488,7 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
   // People and search
 
   const listPeople = (where = 'true', params = []) => db.all(
-    `SELECT u.id, u.name, u.bio, u.color, u.created_at,
+    `SELECT u.id, u.name, u.bio, u.color, u.avatar, u.banner, u.created_at,
        (SELECT count(*)::int FROM videos v WHERE v.user_id = u.id AND NOT v.hidden AND NOT v.removed) AS videos
      FROM users u WHERE NOT EXISTS (SELECT 1 FROM banned_emails b WHERE b.email = u.email) AND ${where}
      ORDER BY videos DESC, u.name`, params);

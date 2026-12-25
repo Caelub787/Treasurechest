@@ -1,6 +1,7 @@
 import { html } from './html.js';
 import { beach, chest, icons, loader, logo } from './art.js';
 import { burst, still, swapPage } from './motion.js';
+import { pickPhoto } from './photo.js';
 import { appTip, installBox } from './install.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -14,8 +15,8 @@ async function api(path, { method = 'GET', body } = {}) {
   try {
     res = await fetch(`/api${path}`, {
       method,
-      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
-      body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+      headers: method === 'GET' ? {} : { 'Content-Type': body instanceof Blob ? body.type : 'application/json' },
+      body: method === 'GET' || body instanceof Blob ? body : JSON.stringify(body ?? {}),
     });
   } catch {
     const err = new Error('Can\'t reach the site. Check your internet and try again.');
@@ -64,8 +65,14 @@ function clock(secs) {
   return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
-const face = (name, color, size = '') => html`<span class="face ${size}" style="background:${color}" aria-hidden="true">${
-  [...name.trim()][0]?.toUpperCase()}</span>`;
+const photoUrl = (id, kind, version) => `/api/photos/${id}/${kind}?v=${version}`;
+const face = ({ id, name, color, avatar }, size = '') => html`<span class="face ${size}" style="background:${color}" aria-hidden="true">${
+  [...name.trim()][0]?.toUpperCase()}${avatar && html`<img src="${photoUrl(id, 'avatar', avatar)}" alt="">`}</span>`;
+// Videos and comments carry the details of whoever posted them.
+const poster = (v) => ({ id: v.user_id, name: v.user_name, color: v.user_color, avatar: v.user_avatar });
+const banner = (p) => html`<div class="banner" style="--tint:${p.color}">${p.banner
+  ? html`<img src="${photoUrl(p.id, 'banner', p.banner)}" alt="">`
+  : html`<svg viewBox="0 0 800 250" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><path d="M0 150q50-34 100 0t100 0 100 0 100 0 100 0 100 0 100 0 100 0v100H0z" fill="#fff" opacity=".16"/><path d="M-50 192q50-34 100 0t100 0 100 0 100 0 100 0 100 0 100 0 100 0 100 0v100H-50z" fill="#fff" opacity=".2"/></svg>`}</div>`;
 
 // Pop up box. Resolves with the form's values, or null if they back out.
 function ask({ title, note, fields = '', yes, danger }) {
@@ -121,6 +128,9 @@ function onForm(form, action) {
   });
 }
 
+// The admin account is made before its owner gets to say who they are.
+const unnamed = () => me.admin && me.name === 'Admin';
+
 // Pieces of the page
 
 function shell() {
@@ -155,7 +165,7 @@ function shell() {
   });
   return $('main');
 }
-const paintMe = () => { if ($('.me')) $('.me').innerHTML = face(me.name, me.color); };
+const paintMe = () => { if ($('.me')) $('.me').innerHTML = face(me); };
 
 const thumb = (v, src = `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`) => html`
   <span class="thumb">
@@ -263,7 +273,7 @@ function door(joining) {
     scene.classList.add('won');
     burst($('.scene .chest'), 'coins', 26);
     if (!still()) await new Promise((done) => { setTimeout(done, 800); });
-    go('/', true);
+    go(joining || unnamed() ? '/welcome' : '/', true);
   });
 }
 
@@ -280,7 +290,7 @@ async function saved(main) {
 }
 
 const personCard = (p, i) => html`<a class="person pop" style="--i:${i % 12}" href="/person/${p.id}">
-  ${face(p.name, p.color, 'large')}<b>${p.name}</b><span>${plural(p.videos, 'video')}</span></a>`;
+  ${face(p, 'large')}<b>${p.name}</b><span>${plural(p.videos, 'video')}</span></a>`;
 
 async function people(main) {
   document.title = 'Family';
@@ -291,8 +301,8 @@ async function people(main) {
 async function person(main, id) {
   const { person: p } = await api(`/people/${id}`);
   document.title = p.name;
-  main.innerHTML = html`<header class="profile">
-      ${face(p.name, p.color, 'huge')}
+  main.innerHTML = html`${banner(p)}<header class="profile">
+      ${face(p, 'huge')}
       <div><h1>${p.name}</h1>${p.bio && html`<p class="bio">${p.bio}</p>`}
       <p class="by"><span>${plural(p.videos, 'video')}</span><span>Joined ${month(p.created_at)}</span></p></div>
       ${p.id === me.id && html`<a class="btn plain" href="/settings">Edit profile</a>`}
@@ -325,7 +335,7 @@ async function watch(main, id) {
     <section class="about">
       <h1>${v.title}</h1>
       <div class="row spread">
-        <a class="who" href="/person/${v.user_id}">${face(v.user_name, v.user_color)}<span><b>${v.user_name}</b><small>${day(v.posted_at)}</small></span></a>
+        <a class="who" href="/person/${v.user_id}">${face(poster(v))}<span><b>${v.user_name}</b><small>${day(v.posted_at)}</small></span></a>
         <div class="row">
           <button class="btn plain toggle" data-do="like" aria-pressed="${v.likedBy.some((u) => u.id === me.id)}">${icons.heart}<span></span></button>
           <button class="btn plain toggle" data-do="save" aria-pressed="${v.saved}">${icons.save}<span></span></button>
@@ -339,7 +349,7 @@ async function watch(main, id) {
     <section class="talk">
       <h2>Comments</h2>
       <form class="say">
-        ${face(me.name, me.color)}
+        ${face(me)}
         <textarea name="body" required maxlength="2000" rows="2" placeholder="Say something nice" aria-label="Your comment"></textarea>
         <button class="btn gold">Post</button>
       </form>
@@ -352,7 +362,7 @@ async function watch(main, id) {
 
   const paintComments = (list) => {
     $('.comments', main).innerHTML = html`${list.map((c) => html`<li>
-      <a href="/person/${c.user_id}" tabindex="-1" aria-hidden="true">${face(c.user_name, c.user_color)}</a>
+      <a href="/person/${c.user_id}" tabindex="-1" aria-hidden="true">${face(poster(c))}</a>
       <div><p class="by"><a href="/person/${c.user_id}">${c.user_name}</a><span>${ago(c.created_at)}</span>
         ${c.canDelete && html`<button class="link" data-comment="${c.id}">Delete</button>`}</p>
       <p class="body">${c.body}</p></div></li>`)}
@@ -465,6 +475,69 @@ function post(main, _, params) {
   }
 }
 
+// Editing your own profile, with a live look at how it'll appear to everybody.
+function profileForm(form, { save, done }) {
+  form.innerHTML = html`<div class="look"></div>
+    <label>Name<input name="name" required maxlength="40" autocomplete="name" placeholder="What the family calls you" value="${unnamed() ? '' : me.name}"></label>
+    <label>About you<textarea name="bio" rows="2" maxlength="300" placeholder="Optional">${me.bio}</textarea></label>
+    <fieldset><legend>Color</legend><div class="row">${me.colors.map((c, i) => html`
+      <label class="swatch" style="background:${c}"><input type="radio" name="color" value="${c}" aria-label="Color ${i + 1}" ${c === me.color ? 'checked' : ''}></label>`)}</div></fieldset>
+    <p class="problem" role="alert"></p>
+    <button class="btn gold">${save}</button>`;
+  const look = $('.look', form);
+  const paint = () => {
+    const now = { ...me, name: form.elements.name.value.trim() || '?', color: form.elements.color.value || me.color };
+    look.innerHTML = html`${banner(now)}${face(now, 'huge')}
+      <div class="row">
+        <button type="button" class="btn plain small" data-pick="avatar">${me.avatar ? 'Change photo' : 'Add a photo'}</button>
+        ${me.avatar && html`<button type="button" class="link" data-drop="avatar">Remove photo</button>`}
+        <button type="button" class="btn plain small" data-pick="banner">${me.banner ? 'Change banner' : 'Add a banner'}</button>
+        ${me.banner && html`<button type="button" class="link" data-drop="banner">Remove banner</button>`}
+      </div>`;
+  };
+  paint();
+  form.addEventListener('input', (event) => {
+    // Only the letter and color show in the preview. No need to redraw for the rest.
+    if (['name', 'color'].includes(event.target.name)) paint();
+  });
+  look.addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const { pick, drop } = button.dataset;
+    attempt(button, async () => {
+      if (pick) {
+        const photo = await pickPhoto(pick);
+        if (!photo) return;
+        button.textContent = 'Saving...';
+        try {
+          me = { ...me, ...await api(`/me/photo/${pick}`, { method: 'PUT', body: photo }) };
+        } finally {
+          paint();
+        }
+      } else {
+        me = { ...me, ...await api(`/me/photo/${drop}`, { method: 'DELETE' }) };
+        paint();
+      }
+      paintMe();
+      if (pick) burst($(pick === 'avatar' ? '.face' : '.banner', look), 'coins', 12);
+    });
+  });
+  onForm(form, async (values) => {
+    me = { ...me, ...await api('/me', { method: 'PATCH', body: values }) };
+    paintMe();
+    done();
+  });
+}
+
+function welcome(main) {
+  document.title = 'Make it yours';
+  main.innerHTML = html`<div class="narrow"><h1 class="title">Make it yours</h1>
+    <p class="intro">This is how the family will see you. You can change it any time by tapping your circle in the top corner.</p>
+    <form class="sheet" id="profile"></form>
+    ${!unnamed() && html`<p><a href="/">Skip for now</a></p>`}</div>`;
+  profileForm($('#profile', main), { save: 'Looks good', done: () => go('/', true) });
+}
+
 async function settings(main, _, params) {
   document.title = 'Your account';
   me = await api('/me');
@@ -472,7 +545,9 @@ async function settings(main, _, params) {
   const result = params.get('youtube');
   main.innerHTML = html`<div class="narrow"><div class="row spread"><h1 class="title">Your account</h1>
       <button class="btn plain" id="out">Sign out</button></div>
-    <section class="sheet">
+    <div class="settings-list ${result ? 'youtube-first' : ''}">
+    <form class="sheet" id="profile"></form>
+    <section class="sheet" id="youtube">
       <h2>YouTube</h2>
       ${result && result !== 'off' && html`<p class="problem">${result}</p>`}
       <p>Link your YouTube to share your unlisted videos here. You pick which ones, and whether new ones get shared on their own. Private and public videos are left out. This site can only look, it can't change anything on your YouTube.</p>
@@ -482,15 +557,6 @@ async function settings(main, _, params) {
         : html`<p class="quiet">Linking isn't switched on yet. The site admin has to add the Google keys first.</p>`}
     </section>
     <section class="sheet" id="install"></section>
-    <form class="sheet" id="profile">
-      <h2>Profile</h2>
-      <label>Name<input name="name" required maxlength="40" value="${me.name}"></label>
-      <label>About you<textarea name="bio" rows="2" maxlength="300">${me.bio}</textarea></label>
-      <fieldset><legend>Color</legend><div class="row">${me.colors.map((c, i) => html`
-        <label class="swatch" style="background:${c}"><input type="radio" name="color" value="${c}" aria-label="Color ${i + 1}" ${c === me.color ? 'checked' : ''}></label>`)}</div></fieldset>
-      <p class="problem" role="alert"></p>
-      <button class="btn gold">Save profile</button>
-    </form>
     <form class="sheet" id="password">
       <h2>Change password</h2>
       <input type="hidden" autocomplete="username" value="${me.email}">
@@ -499,14 +565,10 @@ async function settings(main, _, params) {
         <small>The site admin can see this one, so don't use it anywhere else.</small></label>
       <p class="problem" role="alert"></p>
       <button class="btn gold">Change password</button>
-    </form></div>`;
+    </form></div></div>`;
   installBox($('#install', main));
   channelButtons(main);
-  onForm($('#profile', main), async (values) => {
-    me = { ...me, ...await api('/me', { method: 'PATCH', body: values }) };
-    paintMe();
-    toast('Profile saved');
-  });
+  profileForm($('#profile', main), { save: 'Save profile', done: () => toast('Profile saved') });
   onForm($('#password', main), async (values) => {
     await api('/me/password', { method: 'POST', body: values });
     $('#password', main).reset();
@@ -716,11 +778,12 @@ async function admin(main) {
 
 const routes = [
   [/^\/$/, home], [/^\/watch\/(\d+)$/, watch], [/^\/people$/, people], [/^\/person\/(\d+)$/, person],
-  [/^\/search$/, search], [/^\/saved$/, saved], [/^\/post$/, post], [/^\/settings$/, settings], [/^\/channel\/(\d+)$/, channel], [/^\/admin$/, admin],
+  [/^\/search$/, search], [/^\/saved$/, saved], [/^\/post$/, post], [/^\/settings$/, settings], [/^\/welcome$/, welcome], [/^\/channel\/(\d+)$/, channel], [/^\/admin$/, admin],
 ];
 
 let turn = 0;
 let shown = null; // the address of the page on screen
+let first = true;
 
 // how: 'go' for a new page, 'back' for the back button, 'refresh' to redraw in place.
 async function route(how = 'go', y = 0) {
@@ -731,10 +794,12 @@ async function route(how = 'go', y = 0) {
     door(pathname === '/join');
     return;
   }
-  if (pathname === '/login' || pathname === '/join') {
-    go('/', true);
+  if (pathname === '/login' || pathname === '/join' || (first && pathname === '/' && unnamed())) {
+    first = false;
+    go(unnamed() ? '/welcome' : '/', true);
     return;
   }
+  first = false;
   const from = shown;
   // Coming in from the sign in page, the header arrives along with the first page.
   const entering = !$('.top');

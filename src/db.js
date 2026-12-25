@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS users (
   created_at timestamptz NOT NULL DEFAULT now(),
   last_seen timestamptz
 );
+-- Each holds a code that changes with every new photo, so browsers know to fetch it again.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar text;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS banner text;
+CREATE TABLE IF NOT EXISTS photos (
+  user_id int REFERENCES users(id) ON DELETE CASCADE,
+  kind text,
+  type text NOT NULL,
+  data bytea NOT NULL,
+  PRIMARY KEY (user_id, kind)
+);
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash text PRIMARY KEY,
   user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,

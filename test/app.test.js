@@ -70,6 +70,7 @@ function client() {
     return { status: res.status, headers: res.headers, data: type.includes('json') ? await res.json() : await res.text() };
   };
   return Object.assign(call, {
+    cookie: () => [...jar].map(([k, v]) => `${k}=${v}`).join('; '),
     post: (path, body) => call(path, { method: 'POST', body }),
     put: (path, body) => call(path, { method: 'PUT', body }),
     del: (path, body) => call(path, { method: 'DELETE', body }),
@@ -313,6 +314,31 @@ test('posting, liking, saving and commenting', async () => {
   assert.equal((await a(`/api/videos/${id}`, { method: 'PATCH', body: { title: 'Better' } })).status, 200);
   assert.equal((await a.del(`/api/videos/${id}`)).status, 200);
   assert.equal((await b(`/api/videos/${id}`)).status, 404);
+});
+
+test('profile photos', async () => {
+  const c = await join('pic');
+  const send = (kind, body, type = 'image/jpeg', cookie = c.cookie()) => fetch(`${base}/api/me/photo/${kind}`, {
+    method: 'PUT', headers: { cookie, 'content-type': type }, body });
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200000, 7)]);
+  const saved = await (await send('avatar', jpeg)).json();
+  assert.match(saved.avatar, /^[0-9a-f]{16}$/);
+
+  const get = (cookie = c.cookie()) => fetch(`${base}/api/photos/${c.id}/avatar`, { headers: { cookie } });
+  const res = await get();
+  assert.equal(res.headers.get('content-type'), 'image/jpeg');
+  assert.match(res.headers.get('cache-control'), /private/);
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(jpeg));
+  assert.equal((await get('')).status, 401);
+
+  assert.equal((await send('avatar', '<svg onload="x"/>', 'image/svg+xml')).status, 400);
+  assert.equal((await send('password_hash', jpeg)).status, 404);
+  assert.equal((await send('avatar', Buffer.alloc(3e6, 1))).status, 413);
+  assert.equal((await send('avatar', jpeg, 'text/plain')).status, 415);
+
+  assert.equal((await c(`/api/people/${c.id}`)).data.person.avatar, saved.avatar);
+  assert.equal((await c.del('/api/me/photo/avatar')).data.avatar, null);
+  assert.equal((await get()).status, 404);
 });
 
 test('only the admin gets the admin side', async () => {
