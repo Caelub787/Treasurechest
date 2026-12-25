@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import { hashPassword, checkPassword, sha256, randomToken, sameText } from './secrets.js';
@@ -69,6 +71,20 @@ function makeLimiter(max, windowMs) {
   };
 }
 
+// Fills in the list of files the installed app keeps, and a version that changes
+// whenever any of them do, so people get updates without doing anything.
+function serviceWorker() {
+  const files = fs.readdirSync(PUBLIC, { recursive: true, withFileTypes: true })
+    .filter((f) => f.isFile() && f.name !== 'sw.js' && !f.name.endsWith('.txt'))
+    .map((f) => path.join(f.parentPath, f.name)).sort();
+  const hash = crypto.createHash('sha256');
+  for (const file of files) hash.update(file.slice(PUBLIC.length)).update(fs.readFileSync(file));
+  const urls = files.map((f) => f.slice(PUBLIC.length).replaceAll(path.sep, '/')).filter((f) => f !== '/index.html');
+  return fs.readFileSync(path.join(PUBLIC, 'sw.js'), 'utf8')
+    .replace("'VERSION'", JSON.stringify(hash.digest('hex').slice(0, 12)))
+    .replace("['FILES']", JSON.stringify(['/', ...urls]));
+}
+
 // Sets up the admin account and family password from the environment. Changing one of
 // those values later resets it, which is the way back in if it's ever forgotten.
 export async function prepare({ db, vault, adminEmail, adminPassword, familyPassword }) {
@@ -114,6 +130,8 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
     if (secure) res.set('Strict-Transport-Security', 'max-age=31536000');
     next();
   });
+  const worker = serviceWorker();
+  app.get('/sw.js', (req, res) => res.set('Cache-Control', 'no-cache').type('js').send(worker));
   app.use(express.static(PUBLIC, { index: false, maxAge: 0 }));
 
   const isAdmin = (user) => user.email === adminEmail;

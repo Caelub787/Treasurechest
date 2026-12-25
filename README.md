@@ -53,6 +53,14 @@ The channel's owner makes an account on the site, clicks their circle in the top
 * If you use your own domain, add a `BASE_URL` setting with the full address and update the redirect address at Google.
 * On Render's free plan the site naps after 15 minutes without visitors and takes about a minute to wake up. New videos are checked for when somebody opens it, and every 10 minutes while it's awake.
 
+## Getting it as an app
+
+* **iPhone and iPad:** open the site in Safari, tap Share, then Add to Home Screen.
+* **Android:** open the site in Chrome and tap Install when it asks, or use the menu. After that you can also share videos straight from the YouTube app to Treasure Chest.
+* **Computer:** in Chrome or Edge, click the install icon at the right side of the address bar.
+
+Updates show up on their own the next time or two the app is opened.
+
 ## Running it on your own computer
 
 Copy `.env.example` to `.env`, fill in the first three lines, then:

@@ -1,5 +1,7 @@
 import { html } from './html.js';
-import { beach, chest, icons, logo } from './art.js';
+import { beach, chest, icons, loader, logo } from './art.js';
+import { burst, still, swapPage } from './motion.js';
+import { appTip, installBox } from './install.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const root = $('#app');
@@ -16,12 +18,15 @@ async function api(path, { method = 'GET', body } = {}) {
       body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
     });
   } catch {
-    throw new Error('Can\'t reach the site. Check your internet and try again.');
+    const err = new Error('Can\'t reach the site. Check your internet and try again.');
+    err.offline = true;
+    throw err;
   }
   const data = await res.json().catch(() => ({}));
   if (res.ok) return data;
   const err = new Error(data.error ?? 'Something went wrong. Try again.');
   err.videoId = data.videoId;
+  err.status = res.status;
   if (res.status === 401 && me) {
     me = null;
     go('/login');
@@ -130,15 +135,16 @@ function shell() {
           <button aria-label="Search">${icons.search}</button>
         </form>
         <nav aria-label="Main">
-          <a href="/">Videos</a>
-          <a href="/people">Family</a>
-          <a href="/saved">Saved</a>
-          ${me.admin && html`<a href="/admin">Admin</a>`}
+          <a href="/">${icons.videos}<span>Videos</span></a>
+          <a href="/people">${icons.family}<span>Family</span></a>
+          <a class="tab-post" href="/post">${icons.add}<span>Post</span></a>
+          <a href="/saved">${icons.save}<span>Saved</span></a>
+          ${me.admin && html`<a href="/admin">${icons.key}<span>Admin</span></a>`}
         </nav>
         <a class="btn gold post" href="/post">Post a video</a>
         <a class="me" href="/settings" aria-label="Your account"></a>
       </div>
-      <svg class="wave" viewBox="0 0 1200 20" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0h1200v8q-25 14-50 0t-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0-50 0z"/></svg>
+      <svg class="wave" viewBox="0 0 1300 20" preserveAspectRatio="none" aria-hidden="true"><path d="M0 0h1300v8q-25 14-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0t-50 0z"/></svg>
     </header>
     <main id="main" tabindex="-1"></main>`;
   paintMe();
@@ -149,7 +155,7 @@ function shell() {
   });
   return $('main');
 }
-const paintMe = () => { $('.me').innerHTML = face(me.name, me.color); };
+const paintMe = () => { if ($('.me')) $('.me').innerHTML = face(me.name, me.color); };
 
 const thumb = (v, src = `https://i.ytimg.com/vi/${v.youtube_id}/hqdefault.jpg`) => html`
   <span class="thumb">
@@ -162,7 +168,7 @@ const byline = (v) => html`<p class="by"><a href="/person/${v.user_id}">${v.user
   <span title="${day(v.posted_at)}">${ago(v.posted_at)}</span>
   ${v.comments > 0 && html`<span>${plural(v.comments, 'comment')}</span>`}</p>`;
 
-const card = (v) => html`<article class="card">
+const card = (v, i = 0) => html`<article class="card pop" style="--i:${i % 12}">
   <a class="cover" href="/watch/${v.id}">${thumb(v)}<h3>${v.title}</h3></a>
   ${byline(v)}
 </article>`;
@@ -184,7 +190,6 @@ async function videoList(box, query, whenEmpty, { top = false } = {}) {
   let offset = 0;
   let lastMonth = '';
   let first = await api(`/videos?${query}`);
-  if (!box.isConnected) return;
   if (!first.videos.length) {
     box.innerHTML = whenEmpty;
     return;
@@ -196,12 +201,12 @@ async function videoList(box, query, whenEmpty, { top = false } = {}) {
     first = { ...first, videos: first.videos.slice(1) };
   }
   const add = ({ videos, more }) => {
-    for (const v of videos) {
+    for (const [i, v] of videos.entries()) {
       if (month(v.posted_at) !== lastMonth) {
         lastMonth = month(v.posted_at);
         box.insertAdjacentHTML('beforeend', html`<h2 class="month">${lastMonth}</h2><div class="grid"></div>`);
       }
-      box.lastElementChild.insertAdjacentHTML('beforeend', card(v));
+      box.lastElementChild.insertAdjacentHTML('beforeend', card(v, i));
     }
     offset += videos.length;
     if (!more) return;
@@ -210,7 +215,6 @@ async function videoList(box, query, whenEmpty, { top = false } = {}) {
     button.onclick = () => attempt(button, async () => {
       const next = await api(`/videos?${query}&offset=${offset}`);
       button.parentElement.remove();
-      // Carry on inside the same month if it was cut in half.
       add(next);
     });
   };
@@ -246,9 +250,19 @@ function door(joining) {
   form.addEventListener('input', lift);
   lift();
   onForm(form, async (values) => {
-    await api(joining ? '/signup' : '/login', { method: 'POST', body: values });
+    const scene = $('.door');
+    scene.classList.remove('nope');
+    try {
+      await api(joining ? '/signup' : '/login', { method: 'POST', body: values });
+    } catch (err) {
+      void scene.offsetWidth;
+      scene.classList.add('nope');
+      throw err;
+    }
     me = await api('/me');
-    root.innerHTML = '';
+    scene.classList.add('won');
+    burst($('.scene .chest'), 'coins', 26);
+    if (!still()) await new Promise((done) => { setTimeout(done, 800); });
     go('/', true);
   });
 }
@@ -256,6 +270,7 @@ function door(joining) {
 async function home(main) {
   await videoList(main, '', empty('The chest is empty', 'Videos show up here once somebody links their YouTube or posts one.',
     html`<div class="row"><a class="btn gold" href="/post">Post a video</a><a class="btn plain" href="/settings">Link YouTube</a></div>`), { top: true });
+  appTip(main);
 }
 
 async function saved(main) {
@@ -264,7 +279,7 @@ async function saved(main) {
   await videoList($('.list', main), 'saved=1', empty('Nothing saved yet', 'Hit Save on a video and it\'ll be waiting for you here.'));
 }
 
-const personCard = (p) => html`<a class="person" href="/person/${p.id}">
+const personCard = (p, i) => html`<a class="person pop" style="--i:${i % 12}" href="/person/${p.id}">
   ${face(p.name, p.color, 'large')}<b>${p.name}</b><span>${plural(p.videos, 'video')}</span></a>`;
 
 async function people(main) {
@@ -288,11 +303,10 @@ async function person(main, id) {
 async function search(main, _, params) {
   const q = params.get('q') ?? '';
   document.title = `Search: ${q}`;
-  $('.search input').value = q;
   const data = await api(`/search?q=${encodeURIComponent(q)}`);
   main.innerHTML = html`<h1 class="title">Results for “${q}”</h1>
     ${data.people.length > 0 && html`<h2 class="month">Family</h2><div class="people">${data.people.map(personCard)}</div>`}
-    ${data.videos.length > 0 && html`<h2 class="month">Videos</h2><div class="grid">${data.videos.map(card)}</div>`}
+    ${data.videos.length > 0 && html`<h2 class="month">Videos</h2><div class="grid">${data.videos.map((v, i) => card(v, i))}</div>`}
     ${!data.people.length && !data.videos.length && empty('Nothing found', 'Try fewer words, or part of a name.')}`;
 }
 
@@ -377,11 +391,13 @@ async function watch(main, id) {
       v.likedBy = v.likedBy.filter((u) => u.id !== me.id);
       if (on) v.likedBy.push({ id: me.id, name: me.name });
       paintButtons();
+      if (on) burst($('[data-do=like]', main), 'hearts', 10);
     },
     async save() {
       await api(`/videos/${id}/save`, { method: 'PUT', body: { on: !v.saved } });
       v.saved = !v.saved;
       paintButtons();
+      if (v.saved) burst($('[data-do=save]', main), 'coins', 8);
     },
     async edit() {
       const values = await ask({
@@ -391,8 +407,7 @@ async function watch(main, id) {
       });
       if (!values) return;
       await api(`/videos/${id}`, { method: 'PATCH', body: values });
-      v.title = values.title;
-      route();
+      refresh();
     },
     async remove() {
       const sure = await ask({
@@ -415,7 +430,7 @@ async function watch(main, id) {
   });
 }
 
-function post(main) {
+function post(main, _, params) {
   document.title = 'Post a video';
   main.innerHTML = html`<div class="narrow"><h1 class="title">Post a video</h1>
     <form class="sheet" id="find">
@@ -424,21 +439,28 @@ function post(main) {
       <p class="problem" role="alert"></p>
       <button class="btn gold">Find it</button>
     </form><div id="found"></div></div>`;
-  onForm($('#find'), async ({ url }) => {
-    $('#found').innerHTML = '';
+  // Links shared from the YouTube app land here already filled in.
+  const shared = /https?:\/\/\S+/.exec(['url', 'text', 'title'].map((key) => params.get(key) ?? '').join(' '))?.[0];
+  onForm($('#find', main), async ({ url }) => {
+    $('#found', main).innerHTML = '';
     const info = await api('/videos/lookup', { method: 'POST', body: { url } });
-    $('#found').innerHTML = html`<form class="sheet" id="share">
+    $('#found', main).innerHTML = html`<form class="sheet pop" id="share">
       <img class="preview" src="${info.thumb}" alt="">
       <label>Title<input name="title" required maxlength="150" value="${info.title}"></label>
       <label>Description<textarea name="description" rows="5" maxlength="5000" placeholder="Optional">${info.description}</textarea></label>
       <p class="problem" role="alert"></p>
       <button class="btn gold">Share with the family</button></form>`;
-    onForm($('#share'), async (values) => {
+    onForm($('#share', main), async (values) => {
       const { id } = await api('/videos', { method: 'POST', body: { ...values, url } });
       toast('Posted!');
+      burst($('#share .btn', main), 'coins', 22);
       go(`/watch/${id}`);
     });
   });
+  if (shared) {
+    $('#find', main).url.value = shared;
+    $('#find', main).dispatchEvent(new Event('submit', { cancelable: true }));
+  }
 }
 
 async function settings(main, _, params) {
@@ -458,6 +480,7 @@ async function settings(main, _, params) {
         ? html`<p><a class="btn ${me.channels.length ? 'plain' : 'gold'}" href="/auth/youtube" data-real>${me.channels.length ? 'Link another or link again' : 'Link my YouTube'}</a></p>`
         : html`<p class="quiet">Linking isn't switched on yet. The site admin has to add the Google keys first.</p>`}
     </section>
+    <section class="sheet" id="install"></section>
     <form class="sheet" id="profile">
       <h2>Profile</h2>
       <label>Name<input name="name" required maxlength="40" value="${me.name}"></label>
@@ -476,18 +499,19 @@ async function settings(main, _, params) {
       <p class="problem" role="alert"></p>
       <button class="btn gold">Change password</button>
     </form></div>`;
+  installBox($('#install', main));
   channelButtons(main);
-  onForm($('#profile'), async (values) => {
+  onForm($('#profile', main), async (values) => {
     me = { ...me, ...await api('/me', { method: 'PATCH', body: values }) };
     paintMe();
     toast('Profile saved');
   });
-  onForm($('#password'), async (values) => {
+  onForm($('#password', main), async (values) => {
     await api('/me/password', { method: 'POST', body: values });
-    $('#password').reset();
+    $('#password', main).reset();
     toast('Password changed');
   });
-  $('#out').onclick = (event) => attempt(event.target, async () => {
+  $('#out', main).onclick = (event) => attempt(event.target, async () => {
     await api('/logout', { method: 'POST' });
     me = null;
     go('/login');
@@ -504,7 +528,7 @@ function channelButtons(main) {
     b.onclick = () => attempt(b, async () => {
       await api(`/channels/${b.dataset.sync}/sync`, { method: 'POST' });
       toast('All caught up');
-      route();
+      refresh();
     });
   });
   main.querySelectorAll('[data-unlink]').forEach((b) => {
@@ -516,7 +540,7 @@ function channelButtons(main) {
       if (!sure) return;
       await api(`/channels/${b.dataset.unlink}`, { method: 'DELETE' });
       history.replaceState(null, '', location.pathname);
-      route();
+      refresh();
     });
   });
 }
@@ -557,13 +581,13 @@ async function admin(main) {
       ${!data.channels.length && html`<p class="quiet">Nobody has linked one yet. Each person links their own from their account page.</p>`}
     </section>`;
   channelButtons(main);
-  onForm($('#family'), async (values) => {
+  onForm($('#family', main), async (values) => {
     await api('/admin/family', { method: 'PUT', body: values });
     toast('Family password saved');
   });
-  onForm($('#block'), async ({ email }) => {
+  onForm($('#block', main), async ({ email }) => {
     await api('/admin/banned', { method: 'PUT', body: { email, on: true } });
-    route();
+    refresh();
   });
   const actions = {
     async show(user, button) {
@@ -581,7 +605,7 @@ async function admin(main) {
       if (!values) return;
       await api(`/admin/users/${user.id}/password`, { method: 'PUT', body: values });
       toast('Password set');
-      route();
+      refresh();
     },
     async ban(user) {
       if (!user.banned && !await ask({
@@ -589,7 +613,7 @@ async function admin(main) {
         note: 'They get signed out right away and can\'t come back. Their videos and comments stay.',
       })) return;
       await api('/admin/banned', { method: 'PUT', body: { email: user.email, on: !user.banned } });
-      route();
+      refresh();
     },
     async delete(user) {
       const values = await ask({
@@ -600,11 +624,11 @@ async function admin(main) {
       if (!values) return;
       await api(`/admin/users/${user.id}`, { method: 'DELETE', body: values });
       toast('Account deleted');
-      route();
+      refresh();
     },
     async allow(_, button) {
       await api('/admin/banned', { method: 'PUT', body: { email: button.dataset.email, on: false } });
-      route();
+      refresh();
     },
   };
   main.querySelectorAll('[data-act]').forEach((b) => {
@@ -621,9 +645,14 @@ const routes = [
 ];
 
 let turn = 0;
-async function route() {
+let shown = null; // the address of the page on screen
+
+// how: 'go' for a new page, 'back' for the back button, 'refresh' to redraw in place.
+async function route(how = 'go', y = 0) {
   const { pathname, search: query } = location;
+  const mine = ++turn;
   if (!me) {
+    shown = null;
     door(pathname === '/join');
     return;
   }
@@ -631,47 +660,139 @@ async function route() {
     go('/', true);
     return;
   }
-  const mine = ++turn;
-  const shellMain = shell();
-  document.title = 'Treasure Chest';
-  $('.search input').value = '';
-  document.querySelectorAll('.top nav a').forEach((a) => {
-    if (a.getAttribute('href') === pathname) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  });
-  // Each page draws into its own element, so a slow one can't paint over a newer one.
+  const from = shown;
+  // Coming in from the sign in page, the header arrives along with the first page.
+  const entering = !$('.top');
+  if (!entering) markTab(pathname);
+
   const page = document.createElement('div');
-  page.className = 'page';
-  page.innerHTML = html`<p class="loading">Digging it up...</p>`;
-  shellMain.replaceChildren(page);
+  page.className = `page ${how === 'go' ? '' : 'calm'}`;
+  // The old page stays up while the new one loads. The chest only shows if it's slow.
+  const slow = how !== 'refresh' && setTimeout(() => {
+    if (mine !== turn) return;
+    if (!entering) $('main').innerHTML = loader();
+    else if (!$('.loading')) root.innerHTML = loader();
+    scrollTo(0, 0);
+  }, 250);
+
+  document.title = 'Treasure Chest';
   const found = routes.map(([pattern, view]) => [pattern.exec(pathname), view]).find(([m]) => m);
+  const search = $('.search input');
+  if (search && how !== 'refresh') search.value = '';
   try {
     if (!found || (found[1] === admin && !me.admin)) throw new Error('There\'s nothing at this address.');
     await found[1](page, found[0][1], new URLSearchParams(query));
   } catch (err) {
     if (mine !== turn || !me) return;
-    page.innerHTML = empty('Hmm', err.message, html`<a class="btn gold" href="/">Back to the videos</a>`);
+    if (how === 'refresh') {
+      toast(err.message);
+      return;
+    }
+    page.innerHTML = empty('Hmm', err.message, html`<a class="btn gold" href="${err.offline ? pathname + query : '/'}">${
+      err.offline ? 'Try again' : 'Back to the videos'}</a>`);
+  } finally {
+    clearTimeout(slow);
   }
+  if (mine !== turn) return;
+  shown = pathname;
+  const put = () => {
+    const main = shell();
+    markTab(pathname);
+    if (pathname === '/search') $('.search input').value = new URLSearchParams(query).get('q');
+    main.replaceChildren(page);
+    if (how !== 'refresh') scrollTo(0, y);
+  };
+  if (how === 'refresh') put();
+  else await swapPage(put, { from, to: pathname, page, how });
+}
+const refresh = () => route('refresh');
+
+function markTab(pathname) {
+  document.querySelectorAll('.top nav a').forEach((a) => {
+    if (a.getAttribute('href') === pathname) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
 }
 
 function go(path, replace = false) {
+  // Remember how far down we were, so going back lands in the same spot.
+  if (!replace) history.replaceState({ y: scrollY }, '');
   history[replace ? 'replaceState' : 'pushState'](null, '', path);
-  scrollTo(0, 0);
-  route();
+  route('go');
 }
 
+history.scrollRestoration = 'manual';
 document.addEventListener('click', (event) => {
   const a = event.target.closest('a[href^="/"]');
   if (!a || 'real' in a.dataset || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
   event.preventDefault();
-  go(a.getAttribute('href'));
+  const path = a.getAttribute('href');
   $('main')?.focus({ preventScroll: true });
+  if (path === location.pathname + location.search && !$('.empty', root)) {
+    scrollTo({ top: 0, behavior: still() ? 'auto' : 'smooth' });
+    refresh();
+    return;
+  }
+  go(path);
 });
-addEventListener('popstate', route);
+addEventListener('popstate', (event) => route('back', event.state?.y ?? 0));
 
-try {
-  me = await api('/me');
-} catch {
-  me = null;
+// Pull down to check for new videos. The further you pull, the more the lid opens.
+{
+  const pull = $('#pull');
+  pull.innerHTML = chest();
+  let startY = null;
+  let open = 0;
+  const place = (amount) => {
+    open = amount;
+    pull.style.setProperty('--open', amount);
+    pull.style.transform = `translate(-50%, ${amount * 110 - 100}px)`;
+  };
+  addEventListener('touchstart', (event) => {
+    const busy = !me || !$('.page :is(.card, .person, .empty)') || $('#dialog').open || pull.classList.contains('on');
+    startY = busy || scrollY > 0 || event.touches.length > 1 || event.target.closest('input, textarea') ? null : event.touches[0].clientY;
+  }, { passive: true });
+  addEventListener('touchmove', (event) => {
+    if (startY === null) return;
+    if (scrollY > 0) startY = null;
+    const far = startY === null ? 0 : event.touches[0].clientY - startY - 12;
+    pull.classList.toggle('held', far > 0);
+    place(Math.max(0, Math.min(1, far / 150)));
+  }, { passive: true });
+  const letGo = async (event) => {
+    if (startY === null) return;
+    startY = null;
+    pull.classList.remove('held');
+    if (open === 1 && event.type === 'touchend') {
+      pull.classList.add('on');
+      await refresh();
+      pull.classList.remove('on');
+    }
+    place(0);
+  };
+  addEventListener('touchend', letGo);
+  addEventListener('touchcancel', letGo);
 }
-route();
+
+async function start() {
+  root.innerHTML = loader('Opening the chest');
+  // On a free server the first visit in a while has to wait for it to start up.
+  const waking = setTimeout(() => {
+    const note = $('.loading p');
+    if (note) note.textContent = 'Waking up the site. This can take a minute.';
+  }, 5000);
+  try {
+    me = await api('/me');
+  } catch (err) {
+    if (err.status !== 401) {
+      root.innerHTML = empty('Can\'t get to the chest', 'You might be offline, or the site is still waking up.',
+        html`<button class="btn gold">Try again</button>`);
+      $('.empty button').onclick = start;
+      return;
+    }
+  } finally {
+    clearTimeout(waking);
+  }
+  route();
+}
+start();

@@ -315,3 +315,16 @@ test('passwords and tokens are never stored as plain text', async () => {
   assert.ok(!rows.includes('plain-password'));
   assert.ok(!rows.includes(FAMILY));
 });
+
+test('the installable app has everything it needs', async () => {
+  const worker = await fetch(`${base}/sw.js`);
+  assert.equal(worker.headers.get('cache-control'), 'no-cache');
+  const code = await worker.text();
+  assert.match(code, /`chest-\$\{"[0-9a-f]{12}"\}`/);
+  const files = JSON.parse(/const FILES = (\[.*?\]);/.exec(code)[1]);
+  assert.ok(files.includes('/') && files.includes('/app.js') && files.includes('/style.css'));
+  for (const file of files) assert.equal((await fetch(base + file)).status, 200, file);
+
+  const manifest = await (await fetch(`${base}/manifest.webmanifest`)).json();
+  for (const { src } of manifest.icons) assert.equal((await fetch(base + src)).headers.get('content-type'), 'image/png');
+});
