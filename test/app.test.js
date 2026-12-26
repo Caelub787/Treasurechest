@@ -1,7 +1,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeVault } from '../src/secrets.js';
-import { openDb } from '../src/db.js';
+import { SCHEMA, openDb } from '../src/db.js';
 import { makeYouTube, parseDuration, parseVideoId } from '../src/youtube.js';
 import { makeApp, prepare } from '../src/app.js';
 
@@ -452,6 +452,24 @@ test('a failed YouTube link says what is wrong', async () => {
     yt.fail = null;
     yt.apiFail = null;
   }
+});
+
+test('a database from when automatic sharing was yes or no gets updated', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const lite = new PGlite();
+  await lite.exec(SCHEMA);
+  await lite.exec(`ALTER TABLE channels DROP COLUMN auto_share;
+    ALTER TABLE channels ADD COLUMN auto_share boolean NOT NULL DEFAULT true;
+    INSERT INTO users (name, email, password_hash, password_sealed, color) VALUES ('d', 'd@example.com', 'x', 'x', 'red');
+    INSERT INTO channels (user_id, youtube_channel_id, title, uploads_playlist, token_sealed, auto_share)
+      VALUES (1, 'a', 'a', 'a', 'x', true), (1, 'b', 'b', 'b', 'x', false);`);
+  await lite.exec(SCHEMA);
+  await lite.exec(SCHEMA);
+  await lite.exec(`INSERT INTO channels (user_id, youtube_channel_id, title, uploads_playlist, token_sealed)
+    VALUES (1, 'c', 'c', 'c', 'x')`);
+  const { rows } = await lite.query('SELECT auto_share FROM channels ORDER BY id');
+  assert.deepEqual(rows.map((r) => r.auto_share), ['unlisted', 'none', 'unlisted']);
+  await lite.close();
 });
 
 test('only the admin gets the admin side', async () => {

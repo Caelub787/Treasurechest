@@ -1,4 +1,4 @@
-const SCHEMA = `
+export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (
   key text PRIMARY KEY,
   value text NOT NULL
@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS channels (
 -- Which new videos get shared on their own: none, unlisted or all. The rest wait for their
 -- owner to pick them. Accounts linked before this was a choice keep sharing unlisted ones.
 ALTER TABLE channels ADD COLUMN IF NOT EXISTS auto_share text NOT NULL DEFAULT 'unlisted';
+-- It was a plain yes or no at first, and a database from back then still has it that way.
+DO $$ BEGIN
+  IF (SELECT atttypid = 'boolean'::regtype FROM pg_attribute
+      WHERE attrelid = 'channels'::regclass AND attname = 'auto_share') THEN
+    ALTER TABLE channels ALTER COLUMN auto_share DROP DEFAULT;
+    ALTER TABLE channels ALTER COLUMN auto_share TYPE text USING CASE WHEN auto_share THEN 'unlisted' ELSE 'none' END;
+    ALTER TABLE channels ALTER COLUMN auto_share SET DEFAULT 'unlisted';
+  END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS videos (
   id serial PRIMARY KEY,
   youtube_id text NOT NULL UNIQUE,
