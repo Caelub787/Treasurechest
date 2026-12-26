@@ -79,7 +79,7 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
     }
     console.error(`Google token error ${res.status}: ${data.error}`);
     if (Object.hasOwn(SETUP, data.error)) throw new Friendly(SETUP[data.error]);
-    throw new Error(`Google token error ${res.status}: ${data.error}`);
+    throw new Error(`Google token error ${res.status}: ${data.error} ${data.error_description ?? ''}`);
   }
 
   async function api(path, params, token) {
@@ -90,7 +90,7 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
     if (res.ok) return data;
     const reason = data.error?.errors?.[0]?.reason;
     console.error(`YouTube ${path} error ${res.status} ${reason}: ${data.error?.message}`);
-    const err = Object.hasOwn(SETUP, reason) ? new Friendly(SETUP[reason]) : new Error(`YouTube ${path} error ${res.status}`);
+    const err = Object.hasOwn(SETUP, reason) ? new Friendly(SETUP[reason]) : new Error(`YouTube ${path} error ${res.status} ${reason}: ${data.error?.message}`);
     err.reason = reason;
     throw err;
   }

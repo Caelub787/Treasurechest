@@ -442,7 +442,9 @@ test('a failed YouTube link says what is wrong', async () => {
     yt.fail = 'invalid_client';
     assert.match(await why(), /client ID and secret/);
     yt.fail = 'something_else';
-    assert.match(await why(), /Something went wrong/);
+    assert.match(await why(), /Something went wrong[^:]*$/);
+    const boss = await admin();
+    assert.match(decodeURIComponent(await linkYouTube(boss)), /Error: Google token error 400: something_else/);
     yt.fail = null;
     yt.apiFail = 'accessNotConfigured';
     assert.match(await why(), /isn't turned on/);

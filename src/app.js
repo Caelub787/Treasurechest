@@ -588,8 +588,11 @@ export function makeApp({ db, vault, youtube, adminEmail, secure }) {
       if (problem) done(problem);
       else res.redirect(`/channel/${id}?linked=1`);
     } catch (err) {
-      if (!(err instanceof Friendly)) console.error('Linking failed:', err.message);
-      done(err instanceof Friendly ? err.message : 'Something went wrong talking to YouTube. Try again.');
+      if (err instanceof Friendly) return done(err.message);
+      console.error('Linking failed:', err);
+      // The admin gets the real reason, since they're the one who can do something about it.
+      const reason = [err.message, err.cause?.code ?? err.code].filter(Boolean).join(' ').slice(0, 300);
+      done(`Something went wrong talking to YouTube. Try again.${isAdmin(req.user) ? ` Error: ${reason}` : ''}`);
     }
   });
 
