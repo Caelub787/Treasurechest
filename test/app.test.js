@@ -32,6 +32,7 @@ globalThis.fetch = async (input, options) => {
   if (url.pathname === '/revoke') return json({});
   if (url.pathname === '/oembed') return json({ title: 'From oembed' });
   if (url.pathname.endsWith('/channels')) {
+    if (yt.apiFail) return json({ error: { message: 'no', errors: [{ reason: yt.apiFail }] } }, 403);
     return json({ items: [{ id: 'UCdad', snippet: { title: 'Dad TV' }, contentDetails: { relatedPlaylists: { uploads: 'UUdad' } } }] });
   }
   if (url.pathname.endsWith('/playlistItems')) {
@@ -432,6 +433,23 @@ test('replies, comment hearts, progress and what\'s new', async () => {
   assert.equal((await b('/api/videos?show=history')).data.videos[0].id, id);
   assert.equal((await b('/api/videos?show=loved')).data.videos[0].id, id);
   assert.ok((await b('/api/videos?show=new')).data.videos.every((v) => v.id !== id));
+});
+
+test('a failed YouTube link says what is wrong', async () => {
+  const c = await join('linker');
+  const why = async () => decodeURIComponent(await linkYouTube(c));
+  try {
+    yt.fail = 'invalid_client';
+    assert.match(await why(), /client ID and secret/);
+    yt.fail = 'something_else';
+    assert.match(await why(), /Something went wrong/);
+    yt.fail = null;
+    yt.apiFail = 'accessNotConfigured';
+    assert.match(await why(), /isn't turned on/);
+  } finally {
+    yt.fail = null;
+    yt.apiFail = null;
+  }
 });
 
 test('only the admin gets the admin side', async () => {

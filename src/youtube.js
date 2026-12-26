@@ -36,6 +36,16 @@ export function parseDuration(iso) {
   return d * 86400 + h * 3600 + min * 60 + s || null;
 }
 
+// Setup mistakes on Google's side that trying again won't fix, so say what they are.
+const SETUP = {
+  invalid_client: 'Google didn\'t accept this site\'s client ID and secret. The site admin needs to copy them into Render again.',
+  redirect_uri_mismatch: 'The redirect address saved at Google doesn\'t match this site. The site admin needs to fix it.',
+  accessNotConfigured: 'YouTube Data API v3 isn\'t turned on in the Google project. The site admin needs to turn it on, then wait a few minutes.',
+  quotaExceeded: 'This site has asked YouTube for too much today. Try again tomorrow.',
+  youtubeSignupRequired: 'That Google account doesn\'t have a YouTube channel.',
+};
+SETUP.unauthorized_client = SETUP.invalid_client;
+
 const basicThumb = (id) => `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 
 function tidy(item) {
@@ -67,6 +77,8 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
     if (data.error === 'invalid_grant') {
       throw new Friendly('YouTube access ran out or was turned off. Link the account again to fix it.');
     }
+    console.error(`Google token error ${res.status}: ${data.error}`);
+    if (Object.hasOwn(SETUP, data.error)) throw new Friendly(SETUP[data.error]);
     throw new Error(`Google token error ${res.status}: ${data.error}`);
   }
 
@@ -76,8 +88,10 @@ export function makeYouTube({ db, vault, clientId, clientSecret, redirectUri }) 
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok) return data;
-    const err = new Error(`YouTube ${path} error ${res.status}: ${data.error?.message}`);
-    err.reason = data.error?.errors?.[0]?.reason;
+    const reason = data.error?.errors?.[0]?.reason;
+    console.error(`YouTube ${path} error ${res.status} ${reason}: ${data.error?.message}`);
+    const err = Object.hasOwn(SETUP, reason) ? new Friendly(SETUP[reason]) : new Error(`YouTube ${path} error ${res.status}`);
+    err.reason = reason;
     throw err;
   }
 
