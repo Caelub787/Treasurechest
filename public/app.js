@@ -751,15 +751,34 @@ async function watch(main, id, params) {
   });
 }
 
-function post(main, _, params) {
+async function post(main, _, params) {
   document.title = 'Post a video';
+  const { channels, youtubeReady } = await api('/me');
+  const mine = await Promise.all(channels.map((c) => api(`/channels/${c.id}`)));
   main.innerHTML = html`<div class="narrow"><h1 class="title">Post a video</h1>
     <form class="sheet" id="find">
-      <label>YouTube link<input name="url" required inputmode="url" autocomplete="off" placeholder="https://youtu.be/...">
-        <small>Works with public and unlisted videos. Private ones won't play for anybody else.</small></label>
+      <h2>Paste a YouTube link</h2>
+      <div class="paste"><input name="url" required inputmode="url" autocomplete="off" placeholder="https://youtu.be/..." aria-label="YouTube link">
+        <button class="btn gold">Find it</button></div>
+      <small>Any public or unlisted video works, even somebody else's.</small>
       <p class="problem" role="alert"></p>
-      <button class="btn gold">Find it</button>
-    </form><div id="found"></div></div>`;
+    </form><div id="found"></div>
+    ${mine.map(() => html`<section class="sheet mine-too"></section>`)}
+    ${!mine.length && youtubeReady && html`<section class="sheet"><h2>Pick from your own videos</h2>
+      <p>Link your YouTube and your videos get listed right here, so you can share them with one tap.</p>
+      <a class="btn gold" href="/auth/youtube" data-real>Link my YouTube</a></section>`}
+    ${mine.length > 0 && html`<div class="finish"><b id="count"></b><a class="btn gold" href="/">Done</a></div>`}</div>`;
+  const sharing = [];
+  main.querySelectorAll('.mine-too').forEach((box, i) => {
+    const { channel: c, videos } = mine[i];
+    picker(box, { channel: c, videos, heading: mine.length > 1 ? `Pick from ${c.title}` : 'Pick from your videos' }, (on) => {
+      sharing[i] = on;
+      const total = mine.reduce((sum, m) => sum + m.videos.length, 0);
+      $('#count', main).textContent = total ? `Sharing ${sharing.reduce((sum, n) => sum + n, 0)} of ${total}` : '';
+    });
+    box.insertAdjacentHTML('beforeend', html`<p class="quiet note">${AUTO[c.autoShare]}. <a href="/channel/${c.id}">Change that</a></p>`);
+  });
+  channelButtons(main);
   // Links shared from the YouTube app land here already filled in.
   const shared = /https?:\/\/\S+/.exec(['url', 'text', 'title'].map((key) => params.get(key) ?? '').join(' '))?.[0];
   onForm($('#find', main), async ({ url }) => {
@@ -935,13 +954,78 @@ const AUTO = {
   all: 'New ones get shared on their own',
 };
 
+// A YouTube account's videos, each with a switch for sharing it.
+function picker(box, { channel: c, videos, heading }, onCount) {
+  const both = new Set(videos.map((v) => v.privacy)).size > 1;
+  box.innerHTML = html`<div class="row spread"><h2>${heading}</h2><button type="button" class="btn plain small" data-sync="${c.id}">Check for new ones</button></div>
+    ${videos.length ? html`<p>The family can only see the ones you turn on. Changes save right away.</p>
+      ${both && html`<div class="row kinds">${[['', 'All'], ['unlisted', 'Unlisted'], ['public', 'Public']].map(([kind, name]) => html`
+        <button class="btn plain small toggle" data-kind="${kind}" aria-pressed="${!kind}">${name}</button>`)}</div>`}
+      ${videos.length > 8 && html`<input type="search" class="narrow-down" placeholder="Find one of your videos" aria-label="Find one of your videos">`}
+      <div class="row bulk"><button class="btn plain small" data-all="on">Share all</button><button class="btn plain small" data-all="off">Share none</button></div>
+      <div class="choices">${videos.map((v) => html`<label class="choice" data-video="${v.id}" data-privacy="${v.privacy}">${thumb(v)}
+        <span><b>${v.title}</b><small>${v.privacy === 'public' ? 'Public' : 'Unlisted'}, ${day(v.posted_at)}</small></span>
+        <input class="switch" type="checkbox" role="switch" ${v.shared ? 'checked' : ''} aria-label="Share ${v.title}"></label>`)}</div>`
+    : html`<p class="quiet">No videos to share on this YouTube yet. When you upload one, it'll be listed here.</p>`}
+    <p class="quiet note">Missing one? Private videos can't play for anybody else, so they're left out. Change it to Unlisted on YouTube and it'll show up here.</p>`;
+  if (!videos.length) {
+    onCount(0);
+    return;
+  }
+
+  const rows = [...box.querySelectorAll('[data-video]')];
+  const flip = (row) => $('input', row);
+  const count = () => onCount(rows.filter((r) => flip(r).checked).length);
+  const save = async (changed, on) => {
+    changed.forEach((r) => { flip(r).checked = on; flip(r).disabled = true; });
+    count();
+    try {
+      await api(`/channels/${c.id}/videos`, { method: 'PUT', body: { ids: changed.map((r) => Number(r.dataset.video)), shared: on } });
+    } catch (err) {
+      changed.forEach((r) => { flip(r).checked = !on; });
+      toast(err.message);
+    }
+    changed.forEach((r) => { flip(r).disabled = false; });
+    count();
+  };
+  count();
+  $('.choices', box).addEventListener('change', ({ target }) => save([target.closest('[data-video]')], target.checked));
+  box.querySelectorAll('[data-all]').forEach((b) => {
+    const on = b.dataset.all === 'on';
+    // With the list narrowed down, this only touches the ones showing.
+    b.onclick = () => attempt(b, async () => {
+      const changed = rows.filter((r) => !r.hidden && flip(r).checked !== on);
+      if (changed.length) await save(changed, on);
+    });
+  });
+  let kind = '';
+  const narrow = () => {
+    const typed = $('.narrow-down', box)?.value.trim().toLowerCase() ?? '';
+    rows.forEach((r) => {
+      const title = $('b', r).textContent.toLowerCase();
+      r.hidden = Boolean(kind && r.dataset.privacy !== kind) || !typed.split(/\s+/).every((w) => title.includes(w));
+    });
+    const some = typed || kind;
+    $('[data-all=on]', box).textContent = some ? 'Share these' : 'Share all';
+    $('[data-all=off]', box).textContent = some ? 'Don\'t share these' : 'Share none';
+  };
+  $('.narrow-down', box)?.addEventListener('input', narrow);
+  const kinds = [...box.querySelectorAll('[data-kind]')];
+  kinds.forEach((b) => {
+    b.onclick = () => {
+      kind = b.dataset.kind;
+      kinds.forEach((k) => k.setAttribute('aria-pressed', k === b));
+      narrow();
+    };
+  });
+}
+
 // Choosing which of your own YouTube videos the family gets to see.
 async function channel(main, id, params) {
   document.title = 'Pick videos';
   const { channel: c, videos } = await api(`/channels/${id}`);
   const auto = (mode, title, note) => html`<label class="choice"><input type="radio" name="auto" value="${mode}" ${c.autoShare === mode ? 'checked' : ''}>
     <span><b>${title}</b><small>${note}</small></span></label>`;
-  const both = new Set(videos.map((v) => v.privacy)).size > 1;
   main.innerHTML = html`<div class="narrow"><h1 class="title">Pick what to share</h1>
     <section class="sheet">
       ${params.get('linked') && html`<p class="good">${c.title} is linked!</p>`}
@@ -953,20 +1037,11 @@ async function channel(main, id, params) {
         ${auto('all', 'Share everything automatically', 'Both unlisted and public videos.')}
       </div>
     </section>
-    <section class="sheet">
-      <div class="row spread"><h2>Your videos</h2><button class="btn plain small" data-sync="${c.id}">Check for new ones</button></div>
-      ${videos.length ? html`<p>The family can only see the ones you turn on. Changes save right away.</p>
-        ${both && html`<div class="row kinds">${[['', 'All'], ['unlisted', 'Unlisted'], ['public', 'Public']].map(([kind, name]) => html`
-          <button class="btn plain small toggle" data-kind="${kind}" aria-pressed="${!kind}">${name}</button>`)}</div>`}
-        ${videos.length > 8 && html`<input type="search" id="narrow" placeholder="Find one of your videos" aria-label="Find one of your videos">`}
-        <div class="row bulk"><button class="btn plain small" data-all="on">Share all</button><button class="btn plain small" data-all="off">Share none</button></div>
-        <div class="choices">${videos.map((v) => html`<label class="choice" data-video="${v.id}" data-privacy="${v.privacy}">${thumb(v)}
-          <span><b>${v.title}</b><small>${v.privacy === 'public' ? 'Public' : 'Unlisted'}, ${day(v.posted_at)}</small></span>
-          <input class="switch" type="checkbox" role="switch" ${v.shared ? 'checked' : ''} aria-label="Share ${v.title}"></label>`)}</div>`
-      : html`<p class="quiet">No videos to share on this YouTube yet. When you upload one, it'll be listed here.</p>`}
-      <p class="quiet note">Missing one? Private videos can't play for anybody else, so they're left out. Change it to Unlisted on YouTube and it'll show up here.</p>
-    </section>
+    <section class="sheet" id="picker"></section>
     <div class="finish"><b id="count"></b><a class="btn gold" href="/">Done</a></div></div>`;
+  picker($('#picker', main), { channel: c, videos, heading: 'Your videos' }, (on) => {
+    $('#count', main).textContent = videos.length ? `Sharing ${on} of ${videos.length}` : '';
+  });
   channelButtons(main);
 
   let mode = c.autoShare;
@@ -980,53 +1055,6 @@ async function channel(main, id, params) {
       toast(err.message);
     }
   };
-  if (!videos.length) return;
-
-  const rows = [...main.querySelectorAll('[data-video]')];
-  const box = (row) => $('input', row);
-  const count = () => { $('#count', main).textContent = `Sharing ${rows.filter((r) => box(r).checked).length} of ${videos.length}.`; };
-  const save = async (changed, on) => {
-    changed.forEach((r) => { box(r).checked = on; box(r).disabled = true; });
-    count();
-    try {
-      await api(`/channels/${id}/videos`, { method: 'PUT', body: { ids: changed.map((r) => Number(r.dataset.video)), shared: on } });
-    } catch (err) {
-      changed.forEach((r) => { box(r).checked = !on; });
-      toast(err.message);
-    }
-    changed.forEach((r) => { box(r).disabled = false; });
-    count();
-  };
-  count();
-  $('.choices', main).addEventListener('change', ({ target }) => save([target.closest('[data-video]')], target.checked));
-  main.querySelectorAll('[data-all]').forEach((b) => {
-    const on = b.dataset.all === 'on';
-    // With the list narrowed down, this only touches the ones showing.
-    b.onclick = () => attempt(b, async () => {
-      const changed = rows.filter((r) => !r.hidden && box(r).checked !== on);
-      if (changed.length) await save(changed, on);
-    });
-  });
-  let kind = '';
-  const narrow = () => {
-    const typed = $('#narrow', main)?.value.trim().toLowerCase() ?? '';
-    rows.forEach((r) => {
-      const title = $('b', r).textContent.toLowerCase();
-      r.hidden = Boolean(kind && r.dataset.privacy !== kind) || !typed.split(/\s+/).every((w) => title.includes(w));
-    });
-    const some = typed || kind;
-    $('[data-all=on]', main).textContent = some ? 'Share these' : 'Share all';
-    $('[data-all=off]', main).textContent = some ? 'Don\'t share these' : 'Share none';
-  };
-  $('#narrow', main)?.addEventListener('input', narrow);
-  const kinds = [...main.querySelectorAll('[data-kind]')];
-  kinds.forEach((b) => {
-    b.onclick = () => {
-      kind = b.dataset.kind;
-      kinds.forEach((k) => k.setAttribute('aria-pressed', k === b));
-      narrow();
-    };
-  });
 }
 
 async function admin(main) {

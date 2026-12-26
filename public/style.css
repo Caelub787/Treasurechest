@@ -305,6 +305,9 @@ legend { font-weight: 700; padding: 0; margin-bottom: 7px; }
 .choice:has(.switch:not(:checked)) .thumb { filter: grayscale(1); opacity: .55; }
 .bulk { margin: 14px 0; }
 .kinds { margin-bottom: 14px; }
+.paste { display: flex; gap: 10px; margin-bottom: 8px; }
+.paste input { flex: 1; min-width: 0; margin: 0; }
+.paste .btn { flex: none; }
 /* Stays in view at the bottom, however long the list is */
 .finish { --low: 14px; position: sticky; z-index: 3; bottom: var(--low); display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 22px; padding: 10px 12px 10px 20px; border-radius: 12px; background: #fff; box-shadow: 0 4px 22px #06181e40; }
 .finish .btn { margin-left: auto; min-width: 110px; text-align: center; }
