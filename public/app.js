@@ -955,7 +955,7 @@ async function channel(main, id, params) {
     </section>
     <section class="sheet">
       <div class="row spread"><h2>Your videos</h2><button class="btn plain small" data-sync="${c.id}">Check for new ones</button></div>
-      ${videos.length ? html`<p><b id="count"></b> The family can only see the ones you turn on. Changes save right away.</p>
+      ${videos.length ? html`<p>The family can only see the ones you turn on. Changes save right away.</p>
         ${both && html`<div class="row kinds">${[['', 'All'], ['unlisted', 'Unlisted'], ['public', 'Public']].map(([kind, name]) => html`
           <button class="btn plain small toggle" data-kind="${kind}" aria-pressed="${!kind}">${name}</button>`)}</div>`}
         ${videos.length > 8 && html`<input type="search" id="narrow" placeholder="Find one of your videos" aria-label="Find one of your videos">`}
@@ -966,7 +966,7 @@ async function channel(main, id, params) {
       : html`<p class="quiet">No videos to share on this YouTube yet. When you upload one, it'll be listed here.</p>`}
       <p class="quiet note">Missing one? Private videos can't play for anybody else, so they're left out. Change it to Unlisted on YouTube and it'll show up here.</p>
     </section>
-    <p><a class="btn gold" href="/">Done</a></p></div>`;
+    <div class="finish"><b id="count"></b><a class="btn gold" href="/">Done</a></div></div>`;
   channelButtons(main);
 
   let mode = c.autoShare;
